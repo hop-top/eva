@@ -5,6 +5,7 @@ from sqlmodel import SQLModel, Field, Session, create_engine, select
 from sqlalchemy import Column, Text
 from sqlalchemy.engine import make_url
 from core.models import Run, Result
+from eva_postgres.schema import migrate_postgres
 
 
 class RunRecord(SQLModel, table=True):
@@ -17,6 +18,8 @@ class RunRecord(SQLModel, table=True):
     duration_ms: int = 0
     passed: bool = False
     results_json: str = Field(sa_column=Column(Text))
+    # JSON list; NULL on rows from before schema 1.1.0
+    skipped_json: str | None = Field(default=None, sa_column=Column(Text, nullable=True))
 
 
 class PostgresStorageAdapter:
@@ -43,6 +46,7 @@ class PostgresStorageAdapter:
 
     def setup(self) -> None:
         SQLModel.metadata.create_all(self.engine)
+        migrate_postgres(self.engine)
 
     def save_run(self, run: Run) -> None:
         record = RunRecord(
@@ -53,6 +57,7 @@ class PostgresStorageAdapter:
             duration_ms=run.duration_ms,
             passed=run.passed,
             results_json=json.dumps([r.model_dump() for r in run.results]),
+            skipped_json=json.dumps(list(run.skipped)),
         )
         with Session(self.engine) as session:
             session.merge(record)
@@ -81,4 +86,5 @@ class PostgresStorageAdapter:
             duration_ms=record.duration_ms,
             passed=record.passed,
             results=results,
+            skipped=json.loads(record.skipped_json) if record.skipped_json else [],
         )

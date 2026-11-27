@@ -7,8 +7,10 @@ from datetime import datetime
 from unittest.mock import MagicMock, patch
 
 # Stub psycopg2 so import doesn't fail without the C extension
-pg2 = types.ModuleType("psycopg2")
-sys.modules.setdefault("psycopg2", pg2)
+try:
+    import psycopg2  # noqa: F401  (real driver wins; other test modules need it)
+except ImportError:
+    sys.modules.setdefault("psycopg2", types.ModuleType("psycopg2"))
 
 
 def test_adapter_imports():
