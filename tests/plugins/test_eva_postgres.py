@@ -22,8 +22,10 @@ def test_adapter_init_stores_url():
     with patch("eva_postgres.adapter.create_engine") as mock_eng:
         mock_eng.return_value = MagicMock()
         from eva_postgres.adapter import PostgresStorageAdapter
-        adapter = PostgresStorageAdapter(url="postgresql://fake/db")
-        mock_eng.assert_called_once_with("postgresql://fake/db")
+        PostgresStorageAdapter(url="postgresql://fake/db")
+        mock_eng.assert_called_once()
+        (engine_url,), _ = mock_eng.call_args
+        assert str(engine_url) == "postgresql+psycopg2://fake/db"
 
 
 def test_run_record_model_exists():
