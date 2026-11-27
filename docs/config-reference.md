@@ -183,3 +183,37 @@ Alternative to YAML for data-science workflows.
 | `OPENAI_API_KEY`   | _(none)_                    | Key for hosted OpenAI judge models (LiteLLM default). Not used with `judge.base_url`. |
 
 Place in `.env` at project root; Eva loads it automatically via `python-dotenv`.
+
+---
+
+## Run storage schema
+
+The SQLite run store (`EVA_STORAGE`, default `.eva/state.db`) has a stored
+schema version, separate from the Eva release version:
+
+| Schema version | Change |
+|----------------|--------|
+| `1.0.0` | Run rows without `skipped` |
+| `1.1.0` | Adds `runrecord.skipped_json` (nullable JSON list); older rows read back as `[]` |
+
+On every open Eva creates missing tables, then checks the version. A
+database from before `1.1.0` is backed up, then migrated once; later opens do
+nothing. A new database is created at the current version without a
+migration. In-memory databases (`sqlite://`) are not versioned.
+
+Files for `<db file>` (for example `.eva/state.db`) sit beside it in
+`<db file>.schema/`:
+
+| Path | Content |
+|------|---------|
+| `state/version` | Recorded schema version |
+| `state/.lock` | Lock file held while the migration runs |
+| `backups/state/pre-<version>/<db file name>` | Copy of the database taken before a migration |
+
+The column is added in one transaction. If the migration or its check fails,
+the database keeps or returns to its previous shape (restored from the
+backup when needed), `SqliteStorage` raises `StorageMigrationError` naming
+the database and the step, and nothing continues on a half-migrated store; the
+next open retries. Keep `<db file>.schema/` with
+the database when moving or copying it. For PostgreSQL storage see
+[eva-postgres](plugins-guide.md#eva-postgres).
