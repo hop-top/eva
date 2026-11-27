@@ -32,7 +32,7 @@ PostgreSQL storage adapter — replaces the default SQLite backend.
 from eva_postgres.adapter import PostgresStorageAdapter
 
 adapter = PostgresStorageAdapter(url="postgresql://user:pass@host/dbname")
-adapter.setup()        # creates tables (idempotent)
+adapter.setup()        # creates tables, migrates older ones (idempotent)
 adapter.save_run(run)
 run = adapter.get_run("run_id")
 ```
@@ -52,16 +52,45 @@ adapter = PostgresStorageAdapter(url=os.environ["DATABASE_URL"])
 ### Tables
 
 Single table `eva_runs` with columns: `run_id`, `dataset`, `target`,
-`started_at`, `duration_ms`, `passed`, `results_json`.
+`started_at`, `duration_ms`, `passed`, `results_json`, `skipped_json`
+(nullable JSON list of the run's skip messages; rows from before it read
+back as `[]`).
+
+### Schema versions
+
+The stored schema version is separate from the plugin release version and is
+a row in table `eva_schema_versions`:
+
+| Schema version | Change |
+|----------------|--------|
+| `1.0.0` | `eva_runs` without `skipped_json` |
+| `1.1.0` | Adds `eva_runs.skipped_json` |
+
+`setup()` creates missing tables, then brings an older database to the
+current version; later calls do nothing. A new database is created at the
+current version without a migration. Several processes calling `setup()` on
+one older database apply the migration once: the others wait on a database
+advisory lock, then find nothing to do.
+
+The version check needs a connection pool of at least two connections (the
+SQLAlchemy default of five is fine); with a pool of one, `setup()` raises
+`StorageMigrationError`.
+
+Eva does not back up PostgreSQL; take a backup yourself before upgrading a
+production database. The migration is a single `ALTER TABLE ... ADD COLUMN`
+in one transaction, so a failure leaves the table unchanged. `setup()` then
+raises `StorageMigrationError` naming the database and the step, and nothing
+continues on a half-migrated store; fix the cause and call `setup()` again.
 
 ### Timestamps
 
 Run timestamps are stored and returned in UTC.
 
 Tables created with sqlmodel 0.0.45 or newer use `timestamp with time zone`
-for `started_at` and need nothing further. `setup()` only creates missing
-tables; it never alters an existing one, so a table created earlier may still
-have `timestamp without time zone`. Check:
+for `started_at` and need nothing further. `setup()` creates missing tables and adds
+missing columns through the schema migration above; it never changes the type
+of an existing column, so a table created earlier may still have
+`timestamp without time zone`. Check:
 
 ```sql
 SELECT data_type FROM information_schema.columns
