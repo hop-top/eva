@@ -6,6 +6,7 @@ from typing import Any, Optional
 from sqlmodel import Field, Session, SQLModel, create_engine, select
 from core.adapters import CaseResultStore, StorageAdapter
 from core.redaction import redact_artifact, sanitize_content
+from core.storage_schema import migrate_sqlite
 from core.models import (
     Annotation, Artifact, ContractVersion, DatasetVersion,
     EvaluatorResult, Invocation, Run, Result, Score, ToolCall, UsageRecord,
@@ -20,6 +21,7 @@ class RunRecord(SQLModel, table=True):
     duration_ms: int
     passed: bool
     results_json: str  # compatibility-only: JSON-serialized list of results
+    skipped_json: Optional[str] = None  # JSON list; NULL on rows from before schema 1.1.0
 
 
 # ---------------------------------------------------------------------------
@@ -196,6 +198,7 @@ class SqliteStorage(StorageAdapter, CaseResultStore):
                 path.parent.mkdir(parents=True, exist_ok=True)
         self.engine = create_engine(db_url)
         SQLModel.metadata.create_all(self.engine)
+        migrate_sqlite(self.engine, db_url)
 
     def set_observability(self, cfg: Any) -> None:
         """Apply an ObservabilityConfig's redaction patterns and size cap.
@@ -252,6 +255,7 @@ class SqliteStorage(StorageAdapter, CaseResultStore):
             duration_ms=run.duration_ms,
             passed=run.passed,
             results_json=json.dumps([r.model_dump() for r in run.results]),
+            skipped_json=json.dumps(list(run.skipped)),
         )
         with Session(self.engine) as session:
             session.merge(record)
@@ -711,4 +715,5 @@ class SqliteStorage(StorageAdapter, CaseResultStore):
             started_at=record.started_at,
             duration_ms=record.duration_ms,
             passed=record.passed,
+            skipped=json.loads(record.skipped_json) if record.skipped_json else [],
         )
