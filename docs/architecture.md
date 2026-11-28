@@ -10,7 +10,7 @@ document covers the major runtime shapes Eva ships in: the long-running
 
 | Path | Entry point | Use when |
 |------|-------------|----------|
-| Gateway | `POST ${EVA_URL}/v1/contract/invoke` | A live agent fronts the contract; production traffic, retries, hints |
+| Gateway | `POST <gateway-url>/v1/contract/invoke` | A live agent fronts the contract; production traffic, retries, hints |
 | Standalone CLI | `eva run --contract <file> --input <file>` | CI smoke, local dev, pre-recorded artifacts (e.g. captured CLI output); no agent, no server |
 
 Both paths dispatch through the **same built-in evaluator registry**

@@ -9,8 +9,6 @@ Running Eva Gateway in production.
 | Variable | Required | Default | Description |
 |----------|----------|---------|-------------|
 | `EVA_REDIS_URL` | for auth | — | Redis URL, e.g. `redis://redis:6379/0` |
-| `EVA_CONTRACTS_DIR` | no | `contracts/` | Path to contract YAML directory |
-| `OTEL_EXPORTER_OTLP_ENDPOINT` | no | — | OTLP collector endpoint (eva-otlp) |
 | `EVA_AGNTCY_REGISTRY_URL` | no | — | AGNTCY registry URL (EE only) |
 
 ---
@@ -61,7 +59,6 @@ services:
       - "8080:8080"
     environment:
       EVA_REDIS_URL: redis://redis:6379/0
-      EVA_CONTRACTS_DIR: /etc/eva/contracts
     volumes:
       - ./contracts:/etc/eva/contracts:ro
     depends_on:
@@ -109,12 +106,11 @@ services:
 - Redis running and reachable before Eva starts.
 - Contracts directory mounted read-only; populated with validated YAML.
   Run `eva contract validate <file>` before deploying.
-- OTEL configured: `OTEL_EXPORTER_OTLP_ENDPOINT` set; `eva-otlp` installed.
+- OTEL configured: `OtlpExporter` given the collector endpoint; `eva-otlp` installed.
   See [OTEL guide](otel.md).
 - Workers: use `--workers N` where N = CPU count (no `--reload`).
 - HTTPS terminated at load balancer or reverse proxy (nginx, Caddy, Envoy).
   Eva listens plain HTTP.
-- Log level: set `LOG_LEVEL=info` (or `warning` in prod) via shell env.
 - Contracts validated in CI: `eva contract validate` in pipeline.
 - Rate limiting: EE feature — see EE docs.
 

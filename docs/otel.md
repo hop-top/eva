@@ -35,11 +35,7 @@ No config needed — active by default in Phase 1.
 
 Suppresses all OTEL output. Use in CI or where traces are unwanted.
 
-```
-EVA_OTEL=noop
-```
-
-*(env-var activation planned for Phase 2; adapter available in core now)*
+Use the adapter from code; no environment variable selects it.
 
 ---
 
@@ -95,10 +91,9 @@ Quick local tracing stack:
 ```bash
 # pseudocode — run in terminal
 docker run -p 16686:16686 -p 4318:4318 jaegertracing/all-in-one
-
-# then set in .env (Phase 2):
-EVA_OTEL=otlp
-OTEL_EXPORTER_OTLP_ENDPOINT=http://localhost:4318
 ```
+
+Point `OtlpExporter` at the collector's endpoint in code; it does not read
+`OTEL_EXPORTER_OTLP_ENDPOINT`.
 
 Open `http://localhost:16686` to view traces.

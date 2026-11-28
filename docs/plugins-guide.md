@@ -95,12 +95,9 @@ exporter = OtlpExporter(endpoint="http://collector:4317")
 exporter.setup()   # installs global TracerProvider; call once at startup
 ```
 
-### Environment
+### Endpoint
 
-| Variable | Description |
-|----------|-------------|
-| `OTEL_EXPORTER_OTLP_ENDPOINT` | Collector endpoint (read by `OtlpExporter`) |
-
+Pass `OtlpExporter(endpoint=...)`; no environment variable is read.
 Default endpoint: `http://localhost:4317` (gRPC).
 
 ### Integration
