@@ -43,3 +43,18 @@ def test_empty_yaml_returns_defaults(tmp_path):
     config_file.write_text("")
     cfg = find_and_load_config(start=tmp_path)
     assert cfg.project == "eva"
+
+
+def test_observability_rejects_invalid_regex_and_negative_numbers():
+    import pytest
+    from pydantic import ValidationError
+
+    from core.config import ObservabilityConfig
+
+    with pytest.raises(ValidationError, match="redaction_patterns"):
+        ObservabilityConfig(redaction_patterns=["ok", "(unclosed"])
+    with pytest.raises(ValidationError):
+        ObservabilityConfig(artifact_max_size_bytes=-1)
+    with pytest.raises(ValidationError):
+        ObservabilityConfig(retention_ttl_days=-1)
+    assert ObservabilityConfig(redaction_patterns=[r"sk-\w+"]).redaction_patterns

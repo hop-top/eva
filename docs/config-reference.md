@@ -128,6 +128,36 @@ See [llm-evaluators.md](llm-evaluators.md).
 
 ---
 
+## Observability (`eva.yaml`)
+
+How `eva run` and `eva serve` store artifacts. Read from the `eva.yaml`
+found in the current or a parent directory. An invalid value (a pattern that
+is not a valid regex, a negative number) is an error when the command starts:
+`eva run`, `eva serve` and `eva store prune` print it and exit `2` before any
+request is made or any row is written.
+
+```yaml
+observability:
+  sample_rate: 1.0               # 0.0-1.0; fraction of gateway requests with artifact writes
+  redaction_patterns:            # regexes; matches replaced with [REDACTED]
+    - 'sk-[A-Za-z0-9]{8,}'
+  artifact_max_size_bytes: 0     # stored content above this is truncated; 0 = unlimited
+  retention_ttl_days: 0          # default age for `eva store prune`; 0 = none configured
+```
+
+| Key | Default | Description |
+|-----|---------|-------------|
+| `sample_rate` | `1.0` | Gateway only. See [observability-data-model.md](observability-data-model.md#gateway-traffic). |
+| `redaction_patterns` | `[]` | Python regexes (`re`, `DOTALL`). Every match in an artifact's content is replaced with `[REDACTED]` before the artifact is written, for every artifact kind (`request`, `response`, `reasoning`, `tool_args`, `tool_result`) on both write paths: `eva run` and the `eva serve` gateway. The raw text of a tool call's arguments kept when they were not valid JSON is redacted too. The raw content is never stored. Evaluator reasons and error text are not artifacts and are not redacted. |
+| `artifact_max_size_bytes` | `0` | Maximum stored size, in UTF-8 bytes, of an artifact's `text_content` or `json_content`. Longer content is cut to the cap (never mid-character) when it is written. Redaction runs first, so a secret that straddles the cut is already replaced. A truncated artifact is recognisable by `size_bytes` larger than its stored content; see [observability-data-model.md](observability-data-model.md#redaction-size-cap-and-retention). `0` = no cap. |
+| `retention_ttl_days` | `0` | Default for `eva store prune --older-than-days`. Nothing is deleted at start-up or during a run; only that command deletes. `0` = none configured: `eva store prune` then requires the flag. |
+
+Precedence: the `eva.yaml` found by walking up from the current directory
+(none found: all defaults). There are no environment overrides for these keys.
+`--older-than-days` overrides `retention_ttl_days` for one prune.
+
+---
+
 ## JSONL Dataset
 
 Alternative to YAML for data-science workflows.

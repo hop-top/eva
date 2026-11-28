@@ -345,6 +345,53 @@ columns read `$0.000000`; the token columns are real.
 
 ---
 
+## `eva store prune`
+
+Delete stored data older than a TTL from the state db. The only command that
+deletes by age; nothing is deleted at start-up or during a run.
+
+| Flag | Description |
+|---|---|
+| `--older-than-days N` | Optional. `N > 0`. Default: `observability.retention_ttl_days` from `eva.yaml`. Neither set: exit `2`. |
+| `--dry-run` | Optional. Count what would be deleted; delete nothing. |
+| `--db` | Optional. Path to the SQLite DB file (default `.eva/state.db`). |
+| `--format` | Optional. `text` (default, table of counts) or `json`. |
+
+```bash
+eva store prune --older-than-days 90 --dry-run
+eva store prune --older-than-days 90 --format json
+```
+
+"Older" is `started_at` before now minus the TTL (UTC). Deleted together:
+old invocations with their evaluator results, tool calls, usage records,
+annotations and the artifacts only they reference; and old runs that no newer
+invocation belongs to. Kept: newer rows, artifacts still referenced by a
+newer row or a contract version, per-case results (`eva results`), dataset
+and contract versions. Running it again deletes nothing more.
+
+`--format json` writes one object to stdout:
+
+```json
+{
+  "dry_run": true,
+  "older_than_days": 90,
+  "cutoff": "2026-01-01T00:00:00+00:00",
+  "counts": {"invocations": 2, "evaluator_results": 2, "tool_calls": 2,
+             "usage_records": 2, "annotations": 0, "artifacts": 10, "runs": 1}
+}
+```
+
+`counts` always has these seven keys; with `--dry-run` they are what a real
+run would delete.
+
+### Exit Codes:
+- `0`: Done (including nothing to delete, and `--dry-run`).
+- `1`: The database file does not exist (it is not created).
+- `2`: Bad input: no age (no flag and no `retention_ttl_days`), `--older-than-days`
+  not above `0`, `--format` other than `text` or `json`, or an invalid `eva.yaml`.
+
+---
+
 ## `eva annotate add` / `eva annotate list` / `eva review queue`
 
 Human review of stored invocations. Workflow, columns and examples:

@@ -1,19 +1,9 @@
 # tests/unit/test_redaction.py
-"""core.redaction: pattern redaction and artifact retention."""
+"""core.redaction: pattern redaction and truncation."""
 from __future__ import annotations
 
-from datetime import datetime, timedelta, timezone
-
 import pytest
-from sqlmodel import Session, select
-
-from core.redaction import apply_retention, redact_artifact
-from core.storage import ArtifactRecord, SqliteStorage
-
-
-@pytest.fixture
-def storage(tmp_path):
-    return SqliteStorage(db_url=f"sqlite:///{tmp_path}/test_redaction.db")
+from core.redaction import redact_artifact, sanitize_content
 
 
 # ---------------------------------------------------------------------------
@@ -57,46 +47,27 @@ def test_redact_artifact_unchanged_without_match(content, patterns):
 
 
 # ---------------------------------------------------------------------------
-# apply_retention
+# sanitize_content
 # ---------------------------------------------------------------------------
 
 
-def _insert_artifact(storage: SqliteStorage, artifact_id: str, age_days: int) -> None:
-    ts = datetime.now(tz=timezone.utc) - timedelta(days=age_days)
-    with Session(storage.engine) as session:
-        session.add(
-            ArtifactRecord(
-                artifact_id=artifact_id,
-                kind="request",
-                content_type="application/json",
-                storage_backend="inline",
-                json_content="{}",
-                created_at=ts,
-            )
-        )
-        session.commit()
+def test_sanitize_redacts_before_truncating():
+    res = sanitize_content("echo sk-LIVEKEY123456 done", [r"sk-\w+"], 12)
+    assert res.text == "echo [REDACT"
+    assert res.size_bytes == len("echo [REDACTED] done")
+    assert res.redacted and res.truncated
 
 
-def _remaining(storage: SqliteStorage) -> set[str]:
-    with Session(storage.engine) as session:
-        return {r.artifact_id for r in session.exec(select(ArtifactRecord)).all()}
+def test_sanitize_cut_never_splits_a_character():
+    res = sanitize_content("aé", [], 2)  # é is 2 bytes; only "a" fits whole
+    assert res.text == "a" and res.truncated and res.size_bytes == 3
 
 
-def test_apply_retention_deletes_only_rows_older_than_ttl(storage):
-    for aid, age in (("old-1", 91), ("old-2", 120), ("recent-1", 10), ("recent-2", 1)):
-        _insert_artifact(storage, aid, age_days=age)
-
-    assert apply_retention(storage, ttl_days=90) == 2
-    assert _remaining(storage) == {"recent-1", "recent-2"}
+def test_sanitize_no_policy_is_identity():
+    res = sanitize_content("abc", [], 0)
+    assert (res.text, res.size_bytes, res.changed) == ("abc", 3, False)
 
 
-def test_apply_retention_zero_ttl_keeps_everything(storage):
-    _insert_artifact(storage, "very-old", age_days=3650)
-    assert apply_retention(storage, ttl_days=0) == 0
-    assert _remaining(storage) == {"very-old"}
-
-
-def test_apply_retention_is_idempotent(storage):
-    _insert_artifact(storage, "stale", age_days=100)
-    assert apply_retention(storage, ttl_days=30) == 1
-    assert apply_retention(storage, ttl_days=30) == 0
+def test_sanitize_content_at_the_cap_is_not_truncated():
+    assert not sanitize_content("abcd", [], 4).truncated
+    assert sanitize_content("abcde", [], 4).truncated

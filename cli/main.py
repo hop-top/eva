@@ -376,9 +376,10 @@ def run(
     # Judge adapter: EVA_JUDGE_MODEL env / eva.yaml judge.model. None is fine —
     # judge-based builtin refs then skip with a reason (surfaced below).
     try:
-        llm_adapter = build_llm_adapter(find_and_load_config())
+        cfg = find_and_load_config()
+        llm_adapter = build_llm_adapter(cfg)
     except ValueError as e:
-        console.print(f"[red]Error:[/red] {e}")
+        console.print(f"[red]Error:[/red] {escape(str(e))}")
         raise typer.Exit(2)
 
     if ds.chat is not None:
@@ -403,6 +404,8 @@ def run(
 
     if storage is None:
         storage = SqliteStorage()
+    # Redaction and the size cap apply to everything this run writes.
+    storage.set_observability(cfg.observability)
     runner = Runner(
         pm=pm,
         call_agent=call_agent,
@@ -566,14 +569,14 @@ def serve(
     import uvicorn
     from cli.run_contract import EXIT_BAD_INPUT
     from core.config import find_and_load_config
-    from core.llm import JudgeConfigError, build_llm_adapter
+    from core.llm import build_llm_adapter
 
     # Fail at start, in every serve mode: a judge that cannot be built must not
     # surface per request (or per worker, after the port is bound). Checked
     # before importing server.app, whose module-level app reads the same config.
     try:
         judge_adapter = build_llm_adapter(find_and_load_config())
-    except JudgeConfigError as exc:
+    except ValueError as exc:  # JudgeConfigError and invalid eva.yaml settings
         typer.echo(f"Error: {exc}", err=True)
         raise typer.Exit(EXIT_BAD_INPUT)
 
@@ -805,6 +808,7 @@ from cli.observe import (
     compare_app,
     failures_app,
     usage_app,
+    store_app,
 )
 
 app.add_typer(runs_app, name="runs")
@@ -812,6 +816,7 @@ app.add_typer(invocations_app, name="invocations")
 app.add_typer(compare_app, name="compare")
 app.add_typer(failures_app, name="failures")
 app.add_typer(usage_app, name="usage")
+app.add_typer(store_app, name="store")
 
 from cli.dataset_cmd import dataset_app
 
