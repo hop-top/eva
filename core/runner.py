@@ -390,6 +390,18 @@ class Runner:
                         model=chat.model if chat else None,
                     )
                     artifacts = [req_artifact, resp_artifact]
+                    if test.retrieval_context:
+                        retrieval_id = str(uuid.uuid4())
+                        artifacts.append(Artifact(
+                            artifact_id=retrieval_id,
+                            kind="retrieval",
+                            content_type="text/plain",
+                            storage_backend="inline",
+                            text_content=test.retrieval_context,
+                            size_bytes=len(test.retrieval_context.encode()),
+                            created_at=t0,
+                        ))
+                        invocation.retrieval_artifact_id = retrieval_id
                     meta: dict[str, Any] = {}
                     if category is not None:
                         meta["category"] = category
