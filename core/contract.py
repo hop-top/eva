@@ -1,4 +1,7 @@
 # core/contract.py
+import hashlib
+import json
+import uuid
 from pathlib import Path
 import yaml
 from pydantic import ValidationError
@@ -118,10 +121,32 @@ def check_evaluator_configs(contract: Contract) -> None:
             raise ContractValidationError(str(e)) from e
 
 
-def load_contract(path: Path) -> Contract:
-    if not path.exists():
-        raise FileNotFoundError(f"Contract file not found: {path}")
-    raw = yaml.safe_load(path.read_text())
+def contract_hash(text: str) -> str:
+    """Content hash of a contract document (sha256 hex).
+
+    Canonical form: the YAML parsed as written (before ``assertions:`` are
+    compiled), serialized as JSON with sorted keys and no insignificant
+    whitespace. Comments, formatting and key order do not change the hash;
+    any change to a value does.
+    """
+    doc = yaml.safe_load(text)
+    canon = json.dumps(
+        doc, sort_keys=True, separators=(",", ":"), ensure_ascii=True, default=str
+    )
+    return hashlib.sha256(canon.encode()).hexdigest()
+
+
+_VERSION_NS = uuid.UUID("3f1d6b2e-8c4a-5e07-9b1d-2a6c4e8f0b13")
+
+
+def contract_version_id(content_hash: str) -> str:
+    """Stable id for a contract content hash: same content, same id."""
+    return str(uuid.uuid5(_VERSION_NS, content_hash))
+
+
+def parse_contract(text: str) -> Contract:
+    """Parse and validate contract YAML text."""
+    raw = yaml.safe_load(text)
     if not raw or "name" not in raw:
         raise ContractValidationError("Contract must have a 'name' field")
     raw = _compile_assertions(raw)
@@ -137,3 +162,9 @@ def load_contract(path: Path) -> Contract:
         raise ContractValidationError(str(e)) from e
     check_evaluator_configs(contract)
     return contract
+
+
+def load_contract(path: Path) -> Contract:
+    if not path.exists():
+        raise FileNotFoundError(f"Contract file not found: {path}")
+    return parse_contract(path.read_text())

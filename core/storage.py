@@ -532,6 +532,64 @@ class SqliteStorage(StorageAdapter, CaseResultStore):
             )
 
     # ------------------------------------------------------------------ #
+    # Contract versions                                                    #
+    # ------------------------------------------------------------------ #
+
+    def save_contract_version(
+        self, contract_name: str, yaml_text: str, content_hash: str
+    ) -> ContractVersion:
+        """Record a contract version once per content hash; return it.
+
+        The id derives from the hash, so the same content yields the same
+        row however often (or from however many processes) it is saved. The
+        YAML is stored as a ``contract`` artifact under the observability
+        policy.
+        """
+        import uuid as _uuid
+        from datetime import timezone
+        from sqlalchemy.exc import IntegrityError
+        from core.contract import contract_version_id
+
+        cv_id = contract_version_id(content_hash)
+        with Session(self.engine) as session:
+            existing = session.get(ContractVersionRecord, cv_id)
+            if existing is not None:
+                return ContractVersion.model_validate(existing, from_attributes=True)
+            now = datetime.now(tz=timezone.utc)
+            text, _, size, redacted = self._sanitize(
+                yaml_text, None, len(yaml_text.encode()), False
+            )
+            artifact = ArtifactRecord(
+                artifact_id=str(_uuid.uuid4()),
+                kind="contract",
+                content_type="application/yaml",
+                storage_backend="inline",
+                text_content=text,
+                size_bytes=size,
+                redacted=redacted,
+                created_at=now,
+            )
+            record = ContractVersionRecord(
+                contract_version_id=cv_id,
+                contract_name=contract_name,
+                contract_hash=content_hash,
+                artifact_id=artifact.artifact_id,
+                created_at=now,
+            )
+            session.add(artifact)
+            session.add(record)
+            try:
+                session.commit()
+            except IntegrityError:
+                # Another process saved the same content first.
+                session.rollback()
+                existing = session.get(ContractVersionRecord, cv_id)
+                if existing is None:
+                    raise
+                return ContractVersion.model_validate(existing, from_attributes=True)
+            return ContractVersion.model_validate(record, from_attributes=True)
+
+    # ------------------------------------------------------------------ #
     # Annotation methods (T-0141)                                          #
     # ------------------------------------------------------------------ #
 

@@ -362,6 +362,9 @@ async def test_nothing_is_persisted(app):
 
     storage = MagicMock()
     routes.set_storage(storage)
+    # Wiring storage records the loaded contract versions; evaluating adds nothing.
+    wired = list(storage.method_calls)
+    assert {c[0] for c in wired} <= {"save_contract_version"}
     await post(app, {"contract": "plain", "output": "hello"})
     await post(app, {"contract": "plain", "output": "bye"})
-    assert storage.method_calls == []
+    assert storage.method_calls == wired
