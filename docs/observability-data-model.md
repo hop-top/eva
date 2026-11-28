@@ -20,7 +20,7 @@ Entity diagram: [observability-data-model/entity-relationships-v1.mmd](observabi
 | Economics | `UsageRecordRecord` | Token counts and (when present) estimated cost per model call. |
 | Human review | `AnnotationRecord` | Reviewer labels on an invocation. |
 | Per-case results | `CaseResultRecord` | First result per (dataset, target, case, case hash); see [`eva results`](cli-reference.md). |
-| Version snapshots | `DatasetVersionRecord`, `ContractVersionRecord` | Defined in the schema; no current command writes them. |
+| Version snapshots | `DatasetVersionRecord`, `ContractVersionRecord` | Defined in the schema; no current command writes either. Per-case results carry each case's content hash instead of a dataset version. |
 
 `InvocationRecord` is the hub: evaluator results, tool calls, usage and
 annotations all point at it through `invocation_id`.
@@ -126,7 +126,7 @@ stay accurate; usage rows are written regardless of sampling.
 | Field | Type | Notes |
 |---|---|---|
 | `artifact_id` | string (UUID) | Primary key. |
-| `kind` | string | `request`, `response`, `reasoning`, `tool_args`, `tool_result`, `retrieval`, `contract`, `annotation_attachment`. |
+| `kind` | string | `request`, `response`, `reasoning`, `tool_args`, `tool_result`, `retrieval`, `contract`. |
 | `content_type` | string | MIME type. |
 | `storage_backend` | string | `inline`, `sqlite_blob` or `file`. Current writers use `inline`. |
 | `text_content`, `json_content`, `blob_path` | string or null | Payload, by backend. |
@@ -139,8 +139,7 @@ stay accurate; usage rows are written regardless of sampling.
 calls are logged, not executed, so they have no result. A `retrieval`
 artifact (`text/plain`) holds a dataset case's `retrieval_context`; cases
 without one store none. A `contract` artifact (`application/yaml`) holds the
-YAML of a contract version. Nothing writes `annotation_attachment` artifacts
-yet.
+YAML of a contract version.
 
 ### Redaction, size cap and retention
 
@@ -231,8 +230,9 @@ carry none, and `eva run --contract` stores nothing.
 
 ### DatasetVersionRecord
 
-Holds a content hash, optional git SHA and source path. No command writes it
-today.
+Holds a content hash, optional git SHA and source path. No command writes it,
+by design: `CaseResultRecord` keeps each case's content hash, which is what
+`eva results` reads.
 
 ---
 
