@@ -55,6 +55,9 @@ def create_app(
     if registry is not None:
         set_registry(registry)
     if storage is not None:
+        # Redaction and the size cap apply to everything the gateway records.
+        if hasattr(storage, "set_observability"):
+            storage.set_observability(cfg.observability)
         set_storage(storage)
     set_sample_rate(cfg.observability.sample_rate)
     set_judge_adapter(

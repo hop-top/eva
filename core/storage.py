@@ -5,6 +5,7 @@ from pathlib import Path
 from typing import Any, Optional
 from sqlmodel import Field, Session, SQLModel, create_engine, select
 from core.adapters import CaseResultStore, StorageAdapter
+from core.redaction import redact_artifact, sanitize_content
 from core.models import (
     Annotation, Artifact, ContractVersion, DatasetVersion,
     EvaluatorResult, Invocation, Run, Result, Score, ToolCall, UsageRecord,
@@ -181,13 +182,53 @@ class CaseResultRecord(SQLModel, table=True):
 
 
 class SqliteStorage(StorageAdapter, CaseResultStore):
-    def __init__(self, db_url: str = "sqlite:///.eva/state.db"):
+    def __init__(
+        self,
+        db_url: str = "sqlite:///.eva/state.db",
+        observability: Any = None,
+    ):
+        self._patterns: list[str] = []
+        self._max_bytes = 0
+        self.set_observability(observability)
         if db_url.startswith("sqlite:///"):
             path = Path(db_url.replace("sqlite:///", ""))
             if not path.name == ":memory:":
                 path.parent.mkdir(parents=True, exist_ok=True)
         self.engine = create_engine(db_url)
         SQLModel.metadata.create_all(self.engine)
+
+    def set_observability(self, cfg: Any) -> None:
+        """Apply an ObservabilityConfig's redaction patterns and size cap.
+
+        Every artifact written after this call is redacted, then truncated,
+        before it reaches the database. None clears the policy.
+        """
+        self._patterns = list(cfg.redaction_patterns) if cfg else []
+        self._max_bytes = cfg.artifact_max_size_bytes if cfg else 0
+
+    def _sanitize(
+        self,
+        text_content: Optional[str],
+        json_content: Optional[str],
+        size_bytes: Optional[int],
+        redacted: bool,
+    ) -> tuple[Optional[str], Optional[str], Optional[int], bool]:
+        """Apply the policy to inline content.
+
+        ``size_bytes`` becomes the post-redaction, pre-truncation size when
+        the policy changed the content; otherwise the writer's value stands.
+        """
+        out = []
+        for content in (text_content, json_content):
+            if content is None:
+                out.append(None)
+                continue
+            res = sanitize_content(content, self._patterns, self._max_bytes)
+            if res.changed:
+                size_bytes = res.size_bytes
+                redacted = redacted or res.redacted
+            out.append(res.text)
+        return out[0], out[1], size_bytes, redacted
 
     # ------------------------------------------------------------------ #
     # StorageAdapter async interface                                        #
@@ -267,17 +308,21 @@ class SqliteStorage(StorageAdapter, CaseResultStore):
         with Session(self.engine) as session:
             # 1. Artifacts first (FK dependency for Invocation)
             for artifact in artifacts:
+                text, js, size, redacted = self._sanitize(
+                    artifact.text_content, artifact.json_content,
+                    artifact.size_bytes, artifact.redacted,
+                )
                 record = ArtifactRecord(
                     artifact_id=artifact.artifact_id,
                     kind=artifact.kind,
                     content_type=artifact.content_type,
                     storage_backend=artifact.storage_backend,
-                    text_content=artifact.text_content,
-                    json_content=artifact.json_content,
+                    text_content=text,
+                    json_content=js,
                     blob_path=artifact.blob_path,
                     sha256=artifact.sha256,
-                    size_bytes=artifact.size_bytes,
-                    redacted=artifact.redacted,
+                    size_bytes=size,
+                    redacted=redacted,
                     created_at=artifact.created_at,
                 )
                 session.merge(record)
@@ -348,13 +393,18 @@ class SqliteStorage(StorageAdapter, CaseResultStore):
                 if evt.args:
                     args_artifact_id = str(_uuid.uuid4())
                     now = datetime.now(tz=timezone.utc)
+                    _, js, size, redacted = self._sanitize(
+                        None, json.dumps(evt.args), None, False
+                    )
                     session.merge(
                         ArtifactRecord(
                             artifact_id=args_artifact_id,
                             kind="tool_args",
                             content_type="application/json",
                             storage_backend="inline",
-                            json_content=json.dumps(evt.args),
+                            json_content=js,
+                            size_bytes=size,
+                            redacted=redacted,
                             created_at=now,
                         )
                     )
@@ -369,13 +419,18 @@ class SqliteStorage(StorageAdapter, CaseResultStore):
                         if isinstance(evt.result, str)
                         else json.dumps(evt.result)
                     )
+                    _, js, size, redacted = self._sanitize(
+                        None, result_payload, None, False
+                    )
                     session.merge(
                         ArtifactRecord(
                             artifact_id=result_artifact_id,
                             kind="tool_result",
                             content_type="application/json",
                             storage_backend="inline",
-                            json_content=result_payload,
+                            json_content=js,
+                            size_bytes=size,
+                            redacted=redacted,
                             created_at=now,
                         )
                     )
@@ -395,7 +450,9 @@ class SqliteStorage(StorageAdapter, CaseResultStore):
                         trace_id=evt.trace_id,
                         span_id=evt.span_id,
                         metadata_json=(
-                            json.dumps({"raw_args": evt.raw_args})
+                            json.dumps({"raw_args": redact_artifact(
+                                evt.raw_args, self._patterns
+                            )})
                             if evt.raw_args is not None
                             else None
                         ),

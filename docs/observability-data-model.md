@@ -128,14 +128,37 @@ stay accurate; usage rows are written regardless of sampling.
 | `content_type` | string | MIME type. |
 | `storage_backend` | string | `inline`, `sqlite_blob` or `file`. Current writers use `inline`. |
 | `text_content`, `json_content`, `blob_path` | string or null | Payload, by backend. |
-| `sha256`, `size_bytes` | string, int or null | `size_bytes` is set for request and response artifacts. |
-| `redacted` | bool | Set by writers that redact before storing. |
+| `sha256`, `size_bytes` | string, int or null | `size_bytes` is set for request, response and reasoning artifacts, and for any artifact the observability policy changed: then it is the size in UTF-8 bytes after redaction and before truncation. |
+| `redacted` | bool | True when `observability.redaction_patterns` matched and replaced content in this artifact. |
 | `created_at` | datetime | |
 
 `tool_args` artifacts are written for tool calls that have arguments, and
 `tool_result` artifacts for events that carry a result. Chat-target tool
 calls are logged, not executed, so they have no result. Nothing writes
 `retrieval` or `annotation_attachment` artifacts yet.
+
+### Redaction, size cap and retention
+
+`observability.redaction_patterns` and `observability.artifact_max_size_bytes`
+([config-reference.md](config-reference.md#observability-evayaml)) are applied
+when an artifact is written, on both write paths (`eva run` and `eva serve`),
+to every artifact kind that is written: `request`, `response`, `reasoning`,
+`tool_args`, `tool_result`. Order: redact the whole content, then truncate.
+
+Truncation marker: there is no separate flag. A truncated artifact has
+`size_bytes` greater than the UTF-8 length of its stored `text_content` or
+`json_content`, and the stored length is at most the cap. The stored `json_content`
+of a truncated or redacted artifact may no longer parse as JSON.
+
+Retention is explicit. `eva store prune` ([cli-reference.md](cli-reference.md#eva-store-prune))
+deletes invocations whose `started_at` is older than the TTL, together with
+their evaluator results, tool calls, usage records, annotations and the
+artifacts only they reference (request, response, retrieval, reasoning, tool
+arguments and results, annotation corrections). An artifact that a newer
+invocation, tool call, annotation or contract version still references is
+kept. A `RunRecord` whose `started_at` is older than the TTL is deleted when
+no newer invocation belongs to it. Per-case results, dataset versions and
+contract versions are not pruned.
 
 ### ToolCallRecord
 

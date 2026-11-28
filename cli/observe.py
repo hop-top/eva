@@ -6,6 +6,7 @@ from typing import Optional
 
 import json
 import typer
+from rich.markup import escape
 from rich.console import Console
 from rich.table import Table
 
@@ -20,6 +21,7 @@ runs_app = typer.Typer(help="Query stored eval runs.")
 invocations_app = typer.Typer(help="Query individual invocations.")
 failures_app = typer.Typer(help="Inspect failed evaluations.")
 usage_app = typer.Typer(help="Token and cost usage reports.")
+store_app = typer.Typer(help="Maintain the state database.")
 
 # ---------------------------------------------------------------------------
 # Helpers
@@ -691,3 +693,66 @@ def usage_report(
             )
 
         console.print(model_table)
+
+
+# ---------------------------------------------------------------------------
+# eva store prune
+# ---------------------------------------------------------------------------
+
+@store_app.command("prune")
+def store_prune(
+    older_than_days: Optional[int] = typer.Option(
+        None, "--older-than-days",
+        help="Delete data older than this many days "
+        "(default: observability.retention_ttl_days in eva.yaml).",
+    ),
+    dry_run: bool = typer.Option(
+        False, "--dry-run", help="Count what would be deleted; delete nothing."
+    ),
+    db: Optional[str] = typer.Option(None, "--db", help="Path to SQLite DB file."),
+    fmt: str = typer.Option(
+        "text", "--format", help="Output: 'text' (default) or 'json'."
+    ),
+) -> None:
+    """Delete invocations, runs and their artifacts older than the TTL."""
+    from pathlib import Path
+
+    from core.config import find_and_load_config
+    from core.retention import TABLES, prune_store
+
+    _check_format(fmt)
+    try:
+        cfg = find_and_load_config()
+    except ValueError as exc:
+        err_console.print(f"[red]Error:[/red] {escape(str(exc))}")
+        raise typer.Exit(2)
+    days = older_than_days if older_than_days is not None else cfg.observability.retention_ttl_days
+    if days <= 0:
+        err_console.print(
+            "[red]Error:[/red] no age given: pass --older-than-days N (N > 0) "
+            "or set observability.retention_ttl_days in eva.yaml"
+        )
+        raise typer.Exit(2)
+    path = Path(db or ".eva/state.db")
+    if not path.is_file():
+        err_console.print(f"[red]Error:[/red] database not found: {path}")
+        raise typer.Exit(1)
+
+    result = prune_store(_storage(db), days, dry_run=dry_run)
+    counts = result["counts"]
+    if fmt == "json":
+        _emit_json({
+            "dry_run": dry_run,
+            "older_than_days": days,
+            "cutoff": result["cutoff"],
+            "counts": counts,
+        })
+        raise typer.Exit(0)
+
+    verb = "Would delete" if dry_run else "Deleted"
+    table = Table(title=f"{verb} (older than {days} days, before {result['cutoff']})")
+    table.add_column("Table")
+    table.add_column("Rows", justify="right")
+    for name in TABLES:
+        table.add_row(name, str(counts[name]))
+    console.print(table)

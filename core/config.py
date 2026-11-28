@@ -2,11 +2,12 @@
 """EvaConfig — project-level configuration loaded from eva.yaml."""
 from __future__ import annotations
 
+import re
 from pathlib import Path
 from typing import Any
 
 import yaml
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
 
 
 class ObservabilityConfig(BaseModel):
@@ -25,13 +26,23 @@ class ObservabilityConfig(BaseModel):
     artifact_max_size_bytes: int = Field(
         default=0,
         ge=0,
-        description="Max artifact payload size in bytes before truncation. 0 = unlimited.",
+        description="Max stored artifact content in bytes; longer content is truncated. 0 = unlimited.",
     )
     retention_ttl_days: int = Field(
         default=0,
         ge=0,
-        description="Delete artifact rows older than this many days. 0 = keep forever.",
+        description="Default age in days for `eva store prune`. Nothing is deleted without that command. 0 = none configured.",
     )
+
+    @field_validator("redaction_patterns")
+    @classmethod
+    def _patterns_compile(cls, patterns: list[str]) -> list[str]:
+        for pattern in patterns:
+            try:
+                re.compile(pattern)
+            except re.error as exc:
+                raise ValueError(f"invalid regex {pattern!r}: {exc}") from exc
+        return patterns
 
 
 class JudgeConfig(BaseModel):
@@ -97,8 +108,8 @@ _CONFIG_TEMPLATE = """\
 # observability:
 #   sample_rate: 1.0             # 0.0-1.0; fraction of requests with artifact writes
 #   redaction_patterns: []       # regex list; matches replaced with [REDACTED]
-#   artifact_max_size_bytes: 0   # 0 = unlimited
-#   retention_ttl_days: 0        # 0 = keep forever
+#   artifact_max_size_bytes: 0   # stored content above this is truncated; 0 = unlimited
+#   retention_ttl_days: 0        # default age for `eva store prune`; 0 = none
 """
 
 

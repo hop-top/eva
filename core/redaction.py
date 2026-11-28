@@ -1,13 +1,9 @@
-# core/redaction.py — Content redaction, truncation, and retention helpers.
+# core/redaction.py — Content redaction and truncation helpers.
 # Self-contained: no imports from other core modules to avoid circular deps.
 from __future__ import annotations
 
 import re
-from datetime import datetime, timedelta, timezone
-from typing import TYPE_CHECKING
-
-if TYPE_CHECKING:
-    from core.storage import SqliteStorage
+from dataclasses import dataclass
 
 _REDACTED = "[REDACTED]"
 
@@ -40,30 +36,32 @@ def should_truncate(size_bytes: int, max_bytes: int) -> bool:
     return size_bytes > max_bytes
 
 
-def apply_retention(storage: "SqliteStorage", ttl_days: int) -> int:
-    """Delete ArtifactRecord rows older than *ttl_days*.
+@dataclass(frozen=True)
+class Sanitized:
+    """Content as it will be stored, plus what was done to it."""
 
-    Args:
-        storage:  Live SqliteStorage instance.
-        ttl_days: Rows whose ``created_at`` is before
-                  ``now - ttl_days`` are removed. 0 means no-op.
+    text: str
+    # UTF-8 size after redaction, before truncation.
+    size_bytes: int
+    redacted: bool
+    truncated: bool
 
-    Returns:
-        Number of rows deleted.
+    @property
+    def changed(self) -> bool:
+        return self.redacted or self.truncated
+
+
+def sanitize_content(content: str, patterns: list[str], max_bytes: int) -> Sanitized:
+    """Redact, then truncate to at most *max_bytes* UTF-8 bytes.
+
+    Redaction runs on the whole content first, so a match that straddles the
+    cut is replaced before the cut is made. A cut that would split a
+    multi-byte character drops the partial character.
     """
-    if ttl_days <= 0:
-        return 0
-
-    from sqlmodel import Session, delete
-    from core.storage import ArtifactRecord  # local import avoids circular at module level
-
-    cutoff = datetime.now(tz=timezone.utc) - timedelta(days=ttl_days)
-
-    with Session(storage.engine) as session:
-        stmt = (
-            delete(ArtifactRecord)  # type: ignore[arg-type]
-            .where(ArtifactRecord.created_at < cutoff)  # type: ignore[attr-defined]
-        )
-        result = session.exec(stmt)  # type: ignore[call-overload]
-        session.commit()
-        return result.rowcount  # type: ignore[union-attr]
+    text = redact_artifact(content, patterns) if patterns else content
+    redacted = text != content
+    data = text.encode()
+    truncated = should_truncate(len(data), max_bytes)
+    if truncated:
+        text = data[:max_bytes].decode("utf-8", errors="ignore")
+    return Sanitized(text, len(data), redacted, truncated)
