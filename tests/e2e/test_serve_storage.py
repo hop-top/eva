@@ -8,6 +8,7 @@ from __future__ import annotations
 import json
 import os
 import re
+import signal
 import socket
 import sqlite3
 import subprocess
@@ -110,7 +111,7 @@ def _spawn(proj: Path, port: int, *extra: str):
         [sys.executable, "-m", "cli.main", "serve", "--no-auth",
          "--host", "127.0.0.1", "--port", str(port), *extra],
         stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
-        cwd=proj, env=_env(proj / "home"),
+        cwd=proj, env=_env(proj / "home"), start_new_session=True,
     )
 
 
@@ -135,6 +136,10 @@ def _stop(proc) -> str:
     except subprocess.TimeoutExpired:
         proc.kill()
         proc.wait()
+    try:  # servers run in their own session: reap any worker left in the group
+        os.killpg(proc.pid, signal.SIGKILL)
+    except ProcessLookupError:
+        pass
     return proc.stderr.read()
 
 

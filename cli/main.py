@@ -624,18 +624,62 @@ def serve(
     typer.echo(f"Recording gateway invocations in {Path(db or DEFAULT_DB_PATH).resolve()}")
 
     if reload or workers > 1:
+        import shutil
+        import signal
+        import tempfile
+        import threading
+
+        from server.app import (
+            SERVE_FAILED_MARKER,
+            SERVE_RELOAD_ENV,
+            SERVE_STATE_DIR_ENV,
+        )
+
         # uvicorn requires an import string here; the app is built per process.
         os.environ[SERVE_CONTRACTS_DIR_ENV] = str(contracts_dir.resolve())
         os.environ[SERVE_DB_ENV] = str(Path(db or DEFAULT_DB_PATH).resolve())
         storage.engine.dispose()
-        uvicorn.run(
-            "server.app:create_serve_app",
-            factory=True,
-            host=host,
-            port=port,
-            workers=workers if not reload else 1,
-            reload=reload,
-        )
+
+        # Build the app here first, through the factory the children run, so a
+        # refusal exits 2 before uvicorn binds a port or starts a child.
+        try:
+            create_serve_app()
+        except ValueError as exc:
+            typer.echo(f"Error: {exc}", err=True)
+            raise typer.Exit(EXIT_BAD_INPUT)
+
+        # A child that cannot build its app leaves a marker (and prints why).
+        # Uvicorn would restart it forever or keep the reloader alive, so watch
+        # for the marker and shut uvicorn down, which stops every child.
+        state_dir = Path(tempfile.mkdtemp(prefix="eva-serve-"))
+        os.environ[SERVE_STATE_DIR_ENV] = str(state_dir)
+        if reload:
+            os.environ[SERVE_RELOAD_ENV] = "1"
+        child_failed = threading.Event()
+        stop_watching = threading.Event()
+
+        def watch_children() -> None:
+            while not stop_watching.wait(0.1):
+                if (state_dir / SERVE_FAILED_MARKER).exists():
+                    child_failed.set()
+                    signal.raise_signal(signal.SIGTERM)
+                    return
+
+        threading.Thread(target=watch_children, daemon=True).start()
+        try:
+            uvicorn.run(
+                "server.app:create_serve_app",
+                factory=True,
+                host=host,
+                port=port,
+                workers=workers if not reload else 1,
+                reload=reload,
+            )
+        finally:
+            stop_watching.set()
+            shutil.rmtree(state_dir, ignore_errors=True)
+        if child_failed.is_set():
+            raise typer.Exit(EXIT_BAD_INPUT)
         return
 
     uvicorn.run(
