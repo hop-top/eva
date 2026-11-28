@@ -193,6 +193,30 @@ def test_failing_up_does_not_leave_half_migrated_store(
     assert _version_file(db).read_text() == "1.0.0"
 
 
+def test_failing_up_restores_backup_over_committed_damage(
+    db: Path, monkeypatch
+) -> None:
+    """An up that changed the file and then failed is undone from the backup."""
+    db.parent.mkdir(parents=True)
+    _old_db(db)
+
+    def damage_then_fail(path):
+        with closing(sqlite3.connect(path)) as c, c:
+            c.execute("DELETE FROM runrecord")
+        raise RuntimeError("up failed")
+
+    monkeypatch.setattr(storage_schema, "_add_skipped_column", damage_then_fail)
+    with pytest.raises(StorageMigrationError) as ei:
+        SqliteStorage(_url(db))
+    assert "up failed" in str(ei.value)
+    with closing(sqlite3.connect(db)) as c:
+        assert c.execute("SELECT count(*) FROM runrecord").fetchone()[0] == 2
+    assert "skipped_json" not in _columns(db)
+    assert _version_file(db).read_text() == "1.0.0"
+    monkeypatch.undo()
+    assert len(SqliteStorage(_url(db)).list_runs()) == 2
+
+
 def test_version_files_are_per_database(tmp_path: Path) -> None:
     a, b = tmp_path / "a.db", tmp_path / "b.db"
     _old_db(a)
