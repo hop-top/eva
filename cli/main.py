@@ -49,7 +49,6 @@ from core.models import Score
 '''
 
 ENV_TEMPLATE = '''\
-EVA_STORAGE=sqlite:///.eva/state.db
 EVA_JUDGE_MODEL=openai/gpt-4o-mini
 # OPENAI_API_KEY=
 '''
@@ -667,6 +666,10 @@ def annotate_add(
 
     db_url = f"sqlite:///{db}" if db else "sqlite:///.eva/state.db"
     storage = SqliteStorage(db_url=db_url)
+
+    if storage.get_invocation(invocation) is None:
+        Console(stderr=True).print(f"[red]Invocation not found:[/red] {invocation}")
+        raise typer.Exit(1)
 
     annotation = Annotation(
         annotation_id=str(uuid.uuid4()),
