@@ -31,7 +31,7 @@ def _seed_run(
     passed: bool = True,
     model: str = "gpt-4",
     evaluators: list[dict] | None = None,
-    cost: float = 0.001,
+    cost: float | None = 0.001,
 ) -> None:
     """Insert a Run + one Invocation + UsageRecord + optional EvaluatorResults."""
     from core.storage import SqliteStorage
@@ -138,6 +138,33 @@ def test_compare_run_against_itself_has_zero_diffs(tmp_path):
     assert r.returncode == 0, r.stderr
     assert _row(r.stdout, "Total cost (USD)")[1:] == [
         "$0.005000", "$0.005000", "$+0.000000"]
+
+
+def test_compare_unpriced_runs_show_unknown_not_zero(tmp_path):
+    r = _compare(tmp_path, dict(model="my-local", cost=None), dict(model="my-local", cost=None))
+    assert r.returncode == 0, r.stderr
+    assert _row(r.stdout, "Total cost (USD)")[1:] == ["unknown", "unknown", "\u2014"]
+
+
+def test_compare_one_side_unpriced_has_no_cost_diff(tmp_path):
+    r = _compare(tmp_path, dict(model="gpt-4", cost=0.010), dict(model="my-local", cost=None))
+    assert r.returncode == 0, r.stderr
+    assert _row(r.stdout, "Total cost (USD)")[1:] == ["$0.010000", "unknown", "\u2014"]
+
+
+def test_compare_runs_reports_priced_and_unpriced_counts(tmp_path):
+    from core.query import compare_runs
+    from core.storage import SqliteStorage
+
+    db = str(tmp_path / "eva.db")
+    _seed_run(db, run_id="left", model="gpt-4", cost=0.010)
+    _seed_run(db, run_id="right", model="my-local", cost=None)
+    result = compare_runs(SqliteStorage(db_url=f"sqlite:///{db}"), "left", "right")
+    left, right = result["left_stats"], result["right_stats"]
+    assert (left["priced_records"], left["unpriced_records"]) == (1, 0)
+    assert (right["priced_records"], right["unpriced_records"]) == (0, 1)
+    assert right["total_cost_usd"] == 0.0
+    assert result["cost_diff_usd"] is None
 
 
 @pytest.mark.parametrize("missing", ["left", "right"])

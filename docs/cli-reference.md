@@ -279,6 +279,9 @@ latency, prompt and completion tokens (one summary table), per-evaluator
 pass rates, and per-category pass rates when cases carry a category
 (see [Per-category figures](#per-category-figures)). Cost, latency and token
 rows come from stored usage records; the diff column is right minus left.
+Total cost reads `unknown` for a run none of whose usage records could be
+priced, and `$X + N unpriced` when only some could; the cost diff is shown
+only when every usage record on both sides was priced.
 For two targets across many runs use [`eva results compare`](#eva-results-compare).
 
 | Flag | Description |
