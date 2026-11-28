@@ -34,38 +34,108 @@ PRICING_TABLE: dict[str, dict[str, tuple[float, float]]] = {
 }
 
 
+def resolve_pricing(
+    provider: str | None, model: str | None
+) -> tuple[str, str] | None:
+    """Decide the (provider, model) PRICING_TABLE keys for a call, or None.
+
+    The one place that maps what a writer knows about a call to table keys.
+
+    Rules, in order:
+      1. A model id of the form ``<provider>/<model>`` whose prefix is a
+         table provider names both; the prefix wins over ``provider``.
+      2. A known ``provider`` (case-insensitive) prices the model under that
+         provider only; the model is never priced under another provider.
+      3. No ``provider`` (a gateway reply carries only a model id): the model
+         is priced under the single table provider that lists it.
+      4. Anything else (unknown provider, unknown model, a model listed by
+         several providers) is unpriced.
+
+    Matching is exact and case-insensitive; no date-suffix or prefix guessing.
+    """
+    model_key = (model or "").strip().lower()
+    provider_key = (provider or "").strip().lower()
+    if not model_key:
+        return None
+    head, sep, tail = model_key.partition("/")
+    if sep and head in PRICING_TABLE:
+        provider_key, model_key = head, tail
+    if provider_key:
+        if model_key in PRICING_TABLE.get(provider_key, {}):
+            return provider_key, model_key
+        return None
+    owners = [p for p, models in PRICING_TABLE.items() if model_key in models]
+    return (owners[0], model_key) if len(owners) == 1 else None
+
+
+def provider_of(provider: str | None, model: str | None) -> str | None:
+    """Provider name to store on a usage row.
+
+    The resolved table provider when the call is priceable; else the given
+    ``provider``, else the ``<prefix>`` of a ``<prefix>/<model>`` id, else None.
+    """
+    resolved = resolve_pricing(provider, model)
+    if resolved:
+        return resolved[0]
+    if provider:
+        return provider
+    head, sep, _ = (model or "").partition("/")
+    return head if sep and head else None
+
+
 def estimate_cost(
-    provider: str,
-    model: str,
-    prompt_tokens: int,
-    completion_tokens: int,
+    provider: str | None,
+    model: str | None,
+    prompt_tokens: int | None,
+    completion_tokens: int | None,
 ) -> float | None:
-    """Return estimated USD cost for a completion, or None if not in table.
+    """Return estimated USD cost for a completion, or None when unknown.
 
     Args:
-        provider: LLM provider string (e.g. "openai", "anthropic", "google").
-                  Matched case-insensitively against PRICING_TABLE keys.
-        model:    Model identifier as returned by LiteLLMAdapter (e.g. "gpt-4o").
-                  Matched case-insensitively; date suffixes are tried first, then
-                  a bare-name fallback for convenience.
-        prompt_tokens:     Number of prompt/input tokens consumed.
-        completion_tokens: Number of completion/output tokens consumed.
+        provider: LLM provider (e.g. "openai") or None/"" when only a model id
+                  is known. See ``resolve_pricing`` for the matching rules.
+        model:    Model id, plain (``gpt-4o``) or ``provider/model``.
+        prompt_tokens:     Prompt/input tokens, or None if not reported.
+        completion_tokens: Completion/output tokens, or None if not reported.
 
     Returns:
-        Estimated cost in USD as a float, or None when provider/model is unknown.
+        Estimated cost in USD, or None when the provider/model is not in the
+        table or the call reported no token counts (never 0 for "unknown").
     """
-    provider_key = provider.lower() if provider else ""
-    model_key = model.lower() if model else ""
-
-    models = PRICING_TABLE.get(provider_key)
-    if models is None:
+    if prompt_tokens is None and completion_tokens is None:
         return None
-
-    pricing = models.get(model_key)
-    if pricing is None:
+    resolved = resolve_pricing(provider, model)
+    if resolved is None:
         return None
-
-    prompt_cost, completion_cost = pricing
-    return (prompt_tokens / 1_000.0) * prompt_cost + (
-        completion_tokens / 1_000.0
+    prompt_cost, completion_cost = PRICING_TABLE[resolved[0]][resolved[1]]
+    return ((prompt_tokens or 0) / 1_000.0) * prompt_cost + (
+        (completion_tokens or 0) / 1_000.0
     ) * completion_cost
+
+
+def usage_from_body(body: object) -> tuple[str | None, dict] | None:
+    """Pull ``(model, usage)`` from a parsed reply body, or None if it has none.
+
+    A reply reports usage when it is a JSON object with a ``usage`` object
+    carrying at least one integer token count.
+    """
+    if not isinstance(body, dict) or not isinstance(body.get("usage"), dict):
+        return None
+    usage = body["usage"]
+    if not any(
+        isinstance(usage.get(k), int) and not isinstance(usage.get(k), bool)
+        for k in ("prompt_tokens", "completion_tokens", "total_tokens")
+    ):
+        return None
+    model = body.get("model")
+    return (model if isinstance(model, str) and model else None), usage
+
+
+def usage_from_reply(text: str) -> tuple[str | None, dict] | None:
+    """``usage_from_body`` for raw reply text (None when it is not JSON)."""
+    import json
+
+    try:
+        return usage_from_body(json.loads(text))
+    except (TypeError, ValueError):
+        return None

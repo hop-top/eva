@@ -168,3 +168,46 @@ async def test_failed_gateway_call_persists_failing_evaluator_result(storage):
     assert inv.status == "fail"
     assert ev.invocation_id == inv.invocation_id
     assert ev.evaluator == "contains" and ev.passed is False
+
+
+def _reply(model):
+    return json.dumps(
+        {"answer": "hi", "model": model,
+         "usage": {"prompt_tokens": 1000, "completion_tokens": 500, "total_tokens": 1500}}
+    )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("model", ["gpt-4o", "openai/gpt-4o"])
+@pytest.mark.parametrize("route", ["invoke", "proxy"])
+async def test_gateway_cost_for_plain_and_prefixed_ids(storage, registry, model, route):
+    global REPLY
+    saved, REPLY = REPLY, _reply(model)
+    try:
+        app = create_app(registry=registry, storage=storage)
+        if route == "invoke":
+            r = await _post(app, "/v1/contract/invoke", {"contract": "c", "body": {"q": "hi"}})
+        else:
+            r = await _post(app, "/v1/proxy", {"target": "http://agent/x",
+                                               "body": {"q": "hi"}, "evaluators": []})
+    finally:
+        REPLY = saved
+    assert r.status_code == 200
+    (usage,) = _rows(storage, UsageRecordRecord)
+    assert usage.provider == "openai"
+    assert usage.estimated_cost_usd == pytest.approx(0.0075)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("model", ["mystery-model", "prov/m1"])
+async def test_gateway_unknown_model_cost_is_null(storage, registry, model):
+    global REPLY
+    saved, REPLY = REPLY, _reply(model)
+    try:
+        app = create_app(registry=registry, storage=storage)
+        await _post(app, "/v1/contract/invoke", {"contract": "c", "body": {"q": "hi"}})
+    finally:
+        REPLY = saved
+    (usage,) = _rows(storage, UsageRecordRecord)
+    assert usage.estimated_cost_usd is None
+    assert usage.model == model

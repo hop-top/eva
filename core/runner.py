@@ -11,6 +11,7 @@ from core.categories import CaseOutcome, case_labels, category_scores
 from core.chat_targets import ChatResult, TargetError
 from core.adapters import CaseResultStore
 from core.case_results import build_record
+from core.costing import estimate_cost, provider_of, usage_from_reply
 from core.dataset import Dataset, case_hash
 from core.evaluators.errors import JudgeAdapterRequired, build_evaluator
 from core.events import EventSink, NullEventSink
@@ -94,6 +95,47 @@ class Runner:
             self.otel = NoopOtelAdapter()
         else:
             self.otel = _make_noop_adapter()
+
+    @staticmethod
+    def _usage_record(
+        invocation_id: str, chat: ChatResult | None, raw_response: Any
+    ) -> UsageRecord | None:
+        """Usage row for one target call, with its estimated cost.
+
+        Chat targets always report usage; their provider and model price the
+        call. URL targets get a row only when the reply is JSON carrying a
+        ``usage`` object (model from the reply's ``model``, if any). Cost is
+        None when the model is not in the pricing table.
+        """
+        if chat is not None:
+            provider, model = chat.provider, chat.model
+            usage, latency_ms = chat.usage, chat.latency_ms
+        else:
+            found = (
+                usage_from_reply(raw_response) if isinstance(raw_response, str) else None
+            )
+            if found is None:
+                return None
+            model, usage = found
+            provider, latency_ms = provider_of(None, model), None
+        return UsageRecord(
+            usage_id=str(uuid.uuid4()),
+            invocation_id=invocation_id,
+            scope="agent",
+            provider=provider,
+            model=model or "unknown",
+            prompt_tokens=usage.get("prompt_tokens"),
+            completion_tokens=usage.get("completion_tokens"),
+            total_tokens=usage.get("total_tokens"),
+            estimated_cost_usd=estimate_cost(
+                provider,
+                model,
+                usage.get("prompt_tokens"),
+                usage.get("completion_tokens"),
+            ),
+            latency_ms=latency_ms,
+            raw_usage_json=json.dumps(usage),
+        )
 
     async def execute(
         self, dataset: Dataset, on_test_done: Callable[[], None] | None = None
@@ -373,19 +415,9 @@ class Runner:
                     if meta:
                         invocation.metadata_json = json.dumps(meta)
                     self.storage.save_invocation(invocation, ev_results, artifacts)
-                    if chat is not None:
-                        self.storage.save_usage_record(UsageRecord(
-                            usage_id=str(uuid.uuid4()),
-                            invocation_id=invocation_id,
-                            scope="agent",
-                            provider=chat.provider,
-                            model=chat.model or "unknown",
-                            prompt_tokens=chat.usage.get("prompt_tokens"),
-                            completion_tokens=chat.usage.get("completion_tokens"),
-                            total_tokens=chat.usage.get("total_tokens"),
-                            latency_ms=chat.latency_ms,
-                            raw_usage_json=json.dumps(chat.usage),
-                        ))
+                    usage_row = self._usage_record(invocation_id, chat, raw_response)
+                    if usage_row is not None:
+                        self.storage.save_usage_record(usage_row)
                     # Drain the per-invocation sink and persist ToolCall rows
                     # linked to this invocation. Drain isolation is guaranteed
                     # because each task owns its own sink instance.

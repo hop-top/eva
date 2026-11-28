@@ -117,9 +117,9 @@ def test_unknown_model_anthropic_returns_none():
     assert cost is None
 
 
-def test_empty_provider_returns_none():
-    cost = estimate_cost("", "gpt-4o-mini", 1000, 500)
-    assert cost is None
+def test_empty_provider_infers_from_model_id():
+    assert estimate_cost("", "gpt-4o-mini", 1000, 500) == pytest.approx(0.00045)
+    assert estimate_cost(None, "no-such-model", 1000, 500) is None
 
 
 def test_empty_model_returns_none():
@@ -205,3 +205,55 @@ def test_pricing_table_all_rates_positive():
         for model, (prompt_rate, completion_rate) in models.items():
             assert prompt_rate > 0, f"{provider}/{model} prompt rate not positive"
             assert completion_rate > 0, f"{provider}/{model} completion rate not positive"
+
+
+# ---------------------------------------------------------------------------
+# resolve_pricing / provider_of / usage_from_reply
+# ---------------------------------------------------------------------------
+
+
+from core.costing import provider_of, resolve_pricing, usage_from_reply  # noqa: E402
+
+
+@pytest.mark.parametrize("provider,model,expected", [
+    ("openai", "gpt-4o", ("openai", "gpt-4o")),
+    ("OpenAI", "GPT-4o", ("openai", "gpt-4o")),
+    (None, "gpt-4o", ("openai", "gpt-4o")),
+    ("", "claude-3-5-haiku", ("anthropic", "claude-3-5-haiku")),
+    ("openai", "openai/gpt-4o", ("openai", "gpt-4o")),
+    (None, "anthropic/claude-3-opus", ("anthropic", "claude-3-opus")),
+    ("openai", "google/gemini-1.5-pro", ("google", "gemini-1.5-pro")),
+    # known provider never prices another provider's model
+    ("openai", "claude-3-opus", None),
+    # unknown provider / model / prefix, empty model
+    ("my-gateway", "gpt-4o", None),
+    (None, "mystery", None),
+    (None, "prov/gpt-4o", None),
+    ("openai", "", None),
+    (None, None, None),
+])
+def test_resolve_pricing(provider, model, expected):
+    assert resolve_pricing(provider, model) == expected
+
+
+def test_provider_of_prefers_resolved_then_given_then_prefix():
+    assert provider_of(None, "gpt-4o") == "openai"
+    assert provider_of(None, "prov/m1") == "prov"
+    assert provider_of("local", "m") == "local"
+    assert provider_of(None, "mystery") is None
+    assert provider_of(None, None) is None
+
+
+def test_estimate_cost_none_without_token_counts():
+    assert estimate_cost("openai", "gpt-4o", None, None) is None
+    assert estimate_cost("openai", "gpt-4o", 1000, None) == pytest.approx(0.0025)
+
+
+def test_usage_from_reply():
+    assert usage_from_reply('{"model": "m", "usage": {"prompt_tokens": 3}}') == (
+        "m", {"prompt_tokens": 3})
+    assert usage_from_reply('{"usage": {"total_tokens": 3}}') == (
+        None, {"total_tokens": 3})
+    for bad in ("plain text", "[1]", '{"usage": 3}', '{"usage": {}}',
+                '{"usage": {"prompt_tokens": "3"}}', '{"answer": 1}'):
+        assert usage_from_reply(bad) is None
