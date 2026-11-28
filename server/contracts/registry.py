@@ -2,7 +2,7 @@
 from __future__ import annotations
 import warnings
 from pathlib import Path
-from core.contract import load_contract
+from core.contract import contract_hash, contract_version_id, parse_contract
 from core.models import Contract
 
 
@@ -11,10 +11,41 @@ class ContractRegistry:
 
     def __init__(self) -> None:
         self._contracts: dict[str, Contract] = {}
+        self._hashes: dict[str, str] = {}
+        self._sources: dict[str, str] = {}
+        self._storage = None
+
+    def bind_storage(self, storage) -> None:
+        """Record contract versions in *storage*: those already loaded now,
+        and every contract loaded or reloaded from here on. None unbinds."""
+        self._storage = storage
+        if storage is None:
+            return
+        for name, text in list(self._sources.items()):
+            self._record(name, text)
+
+    def _record(self, name: str, text: str) -> None:
+        if self._storage is None or not hasattr(self._storage, "save_contract_version"):
+            return
+        try:
+            self._storage.save_contract_version(name, text, self._hashes[name])
+        except Exception as exc:  # never let bookkeeping break loading
+            warnings.warn(f"Could not record version of contract {name!r}: {exc}")
+
+    def version_id(self, name: str) -> str | None:
+        """Id of the loaded content of contract *name*, or None if unknown."""
+        h = self._hashes.get(name)
+        return contract_version_id(h) if h else None
 
     def load_file(self, path: Path) -> None:
-        contract = load_contract(path)
+        if not path.exists():
+            raise FileNotFoundError(f"Contract file not found: {path}")
+        text = path.read_text()
+        contract = parse_contract(text)
         self._contracts[contract.name] = contract
+        self._hashes[contract.name] = contract_hash(text)
+        self._sources[contract.name] = text
+        self._record(contract.name, text)
 
     def load_dir(self, directory: Path) -> None:
         for yaml_file in sorted(directory.glob("*.yaml")):

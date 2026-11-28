@@ -327,6 +327,10 @@ def invocations_show(
     console.print(f"  Provider:     {_fmt_opt(inv.provider)}")
     console.print(f"  Model:        {_fmt_opt(inv.model)}")
     console.print(f"  Contract:     {_fmt_opt(inv.contract_name)}")
+    cv = detail.get("contract_version")
+    if cv is not None:
+        console.print(f"  Contract version: {cv.contract_version_id}")
+        console.print(f"  Contract hash:    {cv.contract_hash}")
     console.print(f"  Status:       {_status_cell(inv.status)}")
     console.print(f"  Started at:   {started}")
     console.print(f"  Duration:     {_fmt_opt(inv.duration_ms, '{}ms')}")
@@ -352,6 +356,7 @@ def invocations_show(
 
     _print_artifact("Request", inv.request_artifact_id)
     _print_artifact("Response", inv.response_artifact_id)
+    _print_artifact("Retrieval", inv.retrieval_artifact_id)
     if inv.metadata_json:
         import json as _json
         try:

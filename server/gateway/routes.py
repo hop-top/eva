@@ -72,15 +72,25 @@ _judge_adapter = None  # one judge per process; None = judge evaluators skip
 _sample_rate: float = 1.0  # fraction of requests for which artifact writes occur
 
 
+def _bind_versions() -> None:
+    """Have the registry record contract versions in the gateway's storage."""
+    if hasattr(_registry, "bind_storage"):
+        _registry.bind_storage(_storage)
+
+
 def set_registry(registry) -> None:
     global _registry
+    if hasattr(_registry, "bind_storage") and _registry is not registry:
+        _registry.bind_storage(None)
     _registry = registry
+    _bind_versions()
 
 
 def set_storage(storage) -> None:
     """Wire a SqliteStorage (or any compatible) instance for invocation persistence."""
     global _storage
     _storage = storage
+    _bind_versions()
 
 
 def set_judge_adapter(adapter) -> None:
@@ -270,6 +280,7 @@ def _persist_invocation(
     event_sink: EventSink | NullEventSink | None = None,
     sampled: bool = True,
     source: str = "gateway_proxy",
+    contract_version_id: str | None = None,
 ) -> str | None:
     """Build Artifact + Invocation + EvaluatorResult rows and persist via _storage.
 
@@ -335,6 +346,10 @@ def _persist_invocation(
         status=status,  # type: ignore[arg-type]
         request_artifact_id=req_artifact_id,
         response_artifact_id=resp_artifact_id,
+        metadata_json=(
+            json.dumps({"contract_version_id": contract_version_id})
+            if contract_version_id else None
+        ),
     )
 
     ev_results: list[EvaluatorResult] = []
@@ -526,6 +541,10 @@ async def contract_invoke(req: InvokeRequest) -> Any:
     contract = _registry.get(req.contract)
     if contract is None:
         raise HTTPException(status_code=404, detail=f"Contract '{req.contract}' not found")
+    # Taken with the contract itself, so a reload mid-request cannot split them.
+    contract_version_id = (
+        _registry.version_id(req.contract) if hasattr(_registry, "version_id") else None
+    )
 
     from server.gateway.validation import validate_request_body, RequestValidationError
     from server.gateway.tracing import get_tracer, start_span
@@ -608,6 +627,7 @@ async def contract_invoke(req: InvokeRequest) -> Any:
                     event_sink=invoke_sink,
                     sampled=invoke_sampled,
                     source="contract_invoke",
+                    contract_version_id=contract_version_id,
                 )
 
         if exc_proxy is not None:

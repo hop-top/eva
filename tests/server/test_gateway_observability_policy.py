@@ -25,8 +25,10 @@ def storage(tmp_path):
 
 @pytest.fixture(autouse=True)
 def _reset_gateway():
+    gateway_routes.set_registry(None)
     yield
     gateway_routes.set_storage(None)
+    gateway_routes.set_registry(None)
     gateway_routes.set_sample_rate(1.0)
 
 

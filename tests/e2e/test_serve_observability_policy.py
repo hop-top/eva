@@ -50,8 +50,10 @@ def test_serve_redacts_and_truncates_recorded_artifacts(tmp_path, extra):
         "select kind, text_content, json_content, size_bytes, redacted "
         "from artifactrecord",
     )
-    by = {r[0]: r for r in rows}
+    by = {r[0]: r for r in rows if r[0] != "contract"}
     assert set(by) == {"request", "response"}
+    # the project's two contracts are versioned once each at start-up, whatever the worker count
+    assert len([r for r in rows if r[0] == "contract"]) == 2
     assert "hello" not in repr(rows)
     assert by["response"][4] == 1
     assert len((by["response"][1]).encode()) <= 9 and by["response"][3] > 9

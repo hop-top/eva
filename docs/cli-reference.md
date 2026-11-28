@@ -249,7 +249,11 @@ entries.
 
 Full detail for one invocation: header fields, request and response
 artifacts, then tables of evaluator results, tool calls and usage. Ids come
-from `eva runs show` or `eva failures list`. Data model:
+from `eva runs show` or `eva failures list`. For gateway invocations on a
+contract, the header also shows `Contract version` (id) and `Contract hash`
+of the contract YAML in effect; invocations without a recorded version show
+neither line. A case's retrieval context, when it had one, is printed as a
+`Retrieval` block after the response. Data model:
 [observability-data-model.md](observability-data-model.md).
 
 | Flag | Description |

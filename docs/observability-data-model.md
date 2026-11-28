@@ -107,8 +107,8 @@ stay accurate; usage rows are written regardless of sampling.
 | `request_id`, `trace_id` | string or null | Request and OTEL trace linkage. |
 | `started_at`, `duration_ms` | datetime, int | Wall time of the call and its evaluation. |
 | `status` | string | `pass`, `fail`, `upstream_error`, `request_invalid`. |
-| `request_artifact_id`, `response_artifact_id`, `retrieval_artifact_id` | string or null | Foreign keys to `ArtifactRecord`. `eva run` fills the first two. |
-| `metadata_json` | JSON string or null | See above. |
+| `request_artifact_id`, `response_artifact_id`, `retrieval_artifact_id` | string or null | Foreign keys to `ArtifactRecord`. `eva run` fills the first two, and `retrieval_artifact_id` for cases with a `retrieval_context`. |
+| `metadata_json` | JSON string or null | See above. Gateway invocations on `/v1/contract/invoke` carry `{"contract_version_id": "..."}`, the `ContractVersionRecord` whose YAML was in effect. |
 
 ### EvaluatorResultRecord
 
@@ -126,7 +126,7 @@ stay accurate; usage rows are written regardless of sampling.
 | Field | Type | Notes |
 |---|---|---|
 | `artifact_id` | string (UUID) | Primary key. |
-| `kind` | string | `request`, `response`, `reasoning`, `tool_args`, `tool_result`, `retrieval`, `annotation_attachment`. |
+| `kind` | string | `request`, `response`, `reasoning`, `tool_args`, `tool_result`, `retrieval`, `contract`, `annotation_attachment`. |
 | `content_type` | string | MIME type. |
 | `storage_backend` | string | `inline`, `sqlite_blob` or `file`. Current writers use `inline`. |
 | `text_content`, `json_content`, `blob_path` | string or null | Payload, by backend. |
@@ -136,8 +136,11 @@ stay accurate; usage rows are written regardless of sampling.
 
 `tool_args` artifacts are written for tool calls that have arguments, and
 `tool_result` artifacts for events that carry a result. Chat-target tool
-calls are logged, not executed, so they have no result. Nothing writes
-`retrieval` or `annotation_attachment` artifacts yet.
+calls are logged, not executed, so they have no result. A `retrieval`
+artifact (`text/plain`) holds a dataset case's `retrieval_context`; cases
+without one store none. A `contract` artifact (`application/yaml`) holds the
+YAML of a contract version. Nothing writes `annotation_attachment` artifacts
+yet.
 
 ### Redaction, size cap and retention
 
@@ -145,7 +148,7 @@ calls are logged, not executed, so they have no result. Nothing writes
 ([config-reference.md](config-reference.md#observability-evayaml)) are applied
 when an artifact is written, on both write paths (`eva run` and `eva serve`),
 to every artifact kind that is written: `request`, `response`, `reasoning`,
-`tool_args`, `tool_result`. Order: redact the whole content, then truncate.
+`retrieval`, `contract`, `tool_args`, `tool_result`. Order: redact the whole content, then truncate.
 
 Truncation marker: there is no separate flag. A truncated artifact has
 `size_bytes` greater than the UTF-8 length of its stored `text_content` or
@@ -158,7 +161,7 @@ their evaluator results, tool calls, usage records, annotations and the
 artifacts only they reference (request, response, retrieval, reasoning, tool
 arguments and results, annotation corrections). An artifact that a newer
 invocation, tool call, annotation or contract version still references is
-kept. A `RunRecord` whose `started_at` is older than the TTL is deleted when
+kept; a contract version's YAML artifact is therefore never deleted. A `RunRecord` whose `started_at` is older than the TTL is deleted when
 no newer invocation belongs to it. Per-case results, dataset versions and
 contract versions are not pruned.
 
@@ -206,10 +209,30 @@ Primary key `(dataset, target_id, case_id, case_hash)`. The first result
 for a key stands; `eva results list|export|import|compare` read this
 table. See the [`eva results`](cli-reference.md) section.
 
-### DatasetVersionRecord and ContractVersionRecord
+### ContractVersionRecord
 
-Hold a content hash, optional git SHA and source path (and, for contracts,
-an artifact with the YAML). No command writes them today.
+One row per distinct contract content seen by `eva serve`: written when the
+gateway loads a contract (at start-up and on hot reload), once per content.
+
+| Field | Type | Notes |
+|---|---|---|
+| `contract_version_id` | string (UUID) | Primary key; derived from `contract_hash`, so the same content always has the same id. |
+| `contract_name` | string | The contract's `name`. |
+| `contract_hash` | string | SHA-256 (hex) of the contract document's canonical form: the YAML as written (before `assertions:` are compiled), parsed and serialized as JSON with sorted keys. Comments, formatting and key order do not change it; any changed value does. |
+| `git_sha` | string or null | Not set. |
+| `artifact_id` | string | `ArtifactRecord` of kind `contract` holding the YAML text of the first file seen with this content. |
+| `created_at` | datetime | |
+
+Reloading unchanged content adds nothing; changed content adds a new row and
+leaves the old one. Every `/v1/contract/invoke` invocation carries the id of
+the version loaded when the request arrived, in `metadata_json`
+(`contract_version_id`). `/v1/proxy` invocations and `eva run` invocations
+carry none, and `eva run --contract` stores nothing.
+
+### DatasetVersionRecord
+
+Holds a content hash, optional git SHA and source path. No command writes it
+today.
 
 ---
 

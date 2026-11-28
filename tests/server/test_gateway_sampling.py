@@ -25,10 +25,12 @@ def storage(tmp_path):
 
 @pytest.fixture
 def app_with_storage(storage):
+    gateway_routes.set_registry(None)
     _app = create_app()
     gateway_routes.set_storage(storage)
     yield _app
     gateway_routes.set_storage(None)
+    gateway_routes.set_registry(None)
     gateway_routes.set_sample_rate(1.0)  # reset to default after each test
 
 

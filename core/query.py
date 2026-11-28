@@ -21,6 +21,7 @@ from core.categories import (
 from core.models import (
     Annotation,
     Artifact,
+    ContractVersion,
     EvaluatorResult,
     Invocation,
     Run,
@@ -30,6 +31,7 @@ from core.models import (
 from core.storage import (
     AnnotationRecord,
     ArtifactRecord,
+    ContractVersionRecord,
     EvaluatorResultRecord,
     InvocationRecord,
     RunRecord,
@@ -234,13 +236,24 @@ def list_invocations(
     return [_inv_record_to_model(r) for r in records]
 
 
+def _meta_str(metadata_json: Optional[str], key: str) -> Optional[str]:
+    if not metadata_json:
+        return None
+    try:
+        val = json.loads(metadata_json).get(key)
+    except (ValueError, AttributeError):
+        return None
+    return val if isinstance(val, str) and val else None
+
+
 def get_invocation_detail(
     storage: SqliteStorage,
     invocation_id: str,
 ) -> dict:
     """Return a dict with invocation plus all related rows.
 
-    Keys: invocation, evaluator_results, tool_calls, usage_records, artifacts
+    Keys: invocation, evaluator_results, tool_calls, usage_records, artifacts,
+    contract_version (None when the invocation carries no known version)
     """
     with Session(storage.engine) as session:
         inv_rec = session.get(InvocationRecord, invocation_id)
@@ -301,12 +314,22 @@ def get_invocation_detail(
             ).all()
             artifacts = [_artifact_record_to_model(r) for r in art_records]
 
+        contract_version = None
+        cv_id = _meta_str(inv_rec.metadata_json, "contract_version_id")
+        if cv_id:
+            cv_rec = session.get(ContractVersionRecord, cv_id)
+            if cv_rec is not None:
+                contract_version = ContractVersion.model_validate(
+                    cv_rec, from_attributes=True
+                )
+
     return {
         "invocation": invocation,
         "evaluator_results": evaluator_results,
         "tool_calls": tool_calls,
         "usage_records": usage_records,
         "artifacts": artifacts,
+        "contract_version": contract_version,
     }
 
 
