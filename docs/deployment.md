@@ -10,7 +10,6 @@ Running Eva Gateway in production.
 |----------|----------|---------|-------------|
 | `EVA_REDIS_URL` | for auth | — | Redis URL, e.g. `redis://redis:6379/0` |
 | `EVA_CONTRACTS_DIR` | no | `contracts/` | Path to contract YAML directory |
-| `EVA_STORAGE` | no | `sqlite:///.eva/state.db` | Run storage DB URL |
 | `OTEL_EXPORTER_OTLP_ENDPOINT` | no | — | OTLP collector endpoint (eva-otlp) |
 | `EVA_AGNTCY_REGISTRY_URL` | no | — | AGNTCY registry URL (EE only) |
 
