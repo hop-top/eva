@@ -415,7 +415,7 @@ Human review of stored invocations. Workflow, columns and examples:
 
 | Command | Flags | Description |
 |---|---|---|
-| `eva annotate add` | `--invocation` (**required**), `--label`, `--score` (`0.0`-`1.0`), `--notes`, `--reviewer` (default `human`), `--db` | Store an annotation; prints its id. |
+| `eva annotate add` | `--invocation` (**required**), `--label`, `--score` (`0.0`-`1.0`), `--notes`, `--reviewer` (default `human`), `--db` | Store an annotation; prints its id. The invocation must exist. |
 | `eva annotate list` | `--invocation` (**required**), `--db` | List the annotations on an invocation. |
 | `eva review queue` | `--failed-only`, `--db` | Invocations with no annotation or with a failing evaluator result; `--failed-only` keeps only the latter. |
 
@@ -425,8 +425,9 @@ eva review queue --failed-only
 ```
 
 ### Exit Codes:
-- `0`: Done, including an empty list or queue. `annotate add` does not check
-  that the invocation id exists.
+- `0`: Done, including an empty list or queue.
+- `1`: `annotate add`: no invocation with that id in the database; message on
+  stderr, nothing stored.
 - `2`: Missing or unknown flag.
 
 ---
@@ -692,7 +693,6 @@ Eva can be configured using environment variables in your `.env` file or exporte
 
 | Variable | Description | Default |
 |---|---|---|
-| `EVA_STORAGE` | Connection string for results storage. | `sqlite:///.eva/state.db` |
 | `EVA_JUDGE_MODEL` | LLM model for Tier 2 evaluators (overrides `judge.model` in `eva.yaml`). Unset: judge evaluators are skipped with a reason. | `None` |
 | `EVA_JUDGE_BASE_URL` | OpenAI-compatible endpoint for the judge, e.g. a self-hosted server (overrides `judge.base_url`). See [llm-evaluators.md](llm-evaluators.md#self-hosted-endpoint). | `None` |
 | `OPENAI_API_KEY` | API key for hosted OpenAI Tier 2 models. Not sent to a custom `base_url`; use `judge.api_key_env`. | `None` |

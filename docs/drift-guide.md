@@ -102,9 +102,6 @@ Override DB path:
 eva drift report --dataset ... --target ... --db /path/to/state.db
 ```
 
-Or set `EVA_STORAGE=sqlite:////path/to/state.db` in environment (read by
-`eva run`; drift report uses `--db` flag directly).
-
 ---
 
 ## Use Cases

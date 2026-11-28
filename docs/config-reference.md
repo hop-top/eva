@@ -178,7 +178,6 @@ Alternative to YAML for data-science workflows.
 
 | Variable           | Default                     | Description                     |
 |--------------------|-----------------------------|---------------------------------|
-| `EVA_STORAGE`      | `sqlite:///.eva/state.db`   | Storage backend connection URL. |
 | `EVA_JUDGE_MODEL`  | _(none)_                    | LLM used for Tier 2 evaluators; overrides `judge.model`. |
 | `EVA_JUDGE_BASE_URL` | _(none)_                  | OpenAI-compatible judge endpoint; overrides `judge.base_url`. |
 | `OPENAI_API_KEY`   | _(none)_                    | Key for hosted OpenAI judge models (LiteLLM default). Not used with `judge.base_url`. |

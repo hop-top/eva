@@ -1489,7 +1489,6 @@ from eva.core import evaluator, Score
 '''
 
 ENV_TEMPLATE = '''\
-EVA_STORAGE=sqlite:///.eva/state.db
 EVA_JUDGE_MODEL=openai/gpt-4o-mini
 # OPENAI_API_KEY=
 '''
