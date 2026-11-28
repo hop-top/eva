@@ -647,6 +647,16 @@ def failures_list(
 # eva usage report
 # ---------------------------------------------------------------------------
 
+def _cost_cell(stats: dict, width: int = 0) -> str:
+    """Cost for a usage-report row: "unknown" when no record could be priced."""
+    priced = int(stats["priced_records"])
+    unpriced = int(stats["unpriced_records"])
+    if unpriced and not priced:
+        return "unknown".rjust(width)
+    cost = f"${stats['estimated_cost_usd']:>{max(width - 1, 0)}.6f}"
+    return f"{cost} + {unpriced} unpriced" if unpriced else cost
+
+
 @usage_app.command("report")
 def usage_report(
     dataset: Optional[str] = typer.Option(None, "--dataset", help="Filter by dataset."),
@@ -673,7 +683,7 @@ def usage_report(
     console.print(f"\n  Prompt tokens:     {int(totals['prompt_tokens']):>12,}")
     console.print(f"  Completion tokens: {int(totals['completion_tokens']):>12,}")
     console.print(f"  Total tokens:      {int(totals['total_tokens']):>12,}")
-    console.print(f"  Est. cost (USD):   ${totals['estimated_cost_usd']:>12.6f}")
+    console.print(f"  Est. cost (USD):   {_cost_cell(totals, width=13)}")
 
     if by_model:
         model_table = Table(title="Breakdown by Model", show_lines=False)
@@ -689,7 +699,7 @@ def usage_report(
                 f"{int(stats['prompt_tokens']):,}",
                 f"{int(stats['completion_tokens']):,}",
                 f"{int(stats['total_tokens']):,}",
-                f"${stats['estimated_cost_usd']:.6f}",
+                _cost_cell(stats),
             )
 
         console.print(model_table)

@@ -11,7 +11,7 @@ from pydantic import BaseModel, Field, model_validator
 from core.evaluators.builtin import BUILTIN_EVALUATOR_FACTORIES
 from core.evaluators.errors import EvaluatorConfigError, JudgeAdapterRequired, build_evaluator
 from core.evaluators.judge_support import build_judge, judge_skip_reason
-from core.costing import estimate_cost
+from core.costing import estimate_cost, provider_of
 from core.events import EventSink, NullEventSink
 from core.models import (
     Artifact, Contract, EvaluatorResult, Invocation,
@@ -36,22 +36,24 @@ def _capture_usage(
         usage_dict = response_data.get("usage") or {}
     if not usage_dict:
         return
-    provider = response_data.get("model", "").split("/")[0] if isinstance(response_data, dict) else ""
-    model = response_data.get("model", target) if isinstance(response_data, dict) else target
+    reply_model = response_data.get("model")
+    reply_model = reply_model if isinstance(reply_model, str) and reply_model else None
+    model = reply_model or target
+    provider = provider_of(None, reply_model)
     prompt_tokens = usage_dict.get("prompt_tokens")
     completion_tokens = usage_dict.get("completion_tokens")
     total_tokens = usage_dict.get("total_tokens")
     cost = estimate_cost(
-        provider=provider,
-        model=model,
-        prompt_tokens=prompt_tokens or 0,
-        completion_tokens=completion_tokens or 0,
+        provider=None,
+        model=reply_model,
+        prompt_tokens=prompt_tokens,
+        completion_tokens=completion_tokens,
     )
     usage_record = UsageRecord(
         usage_id=str(uuid.uuid4()),
         invocation_id=invocation_id,
         scope=scope,
-        provider=provider or None,
+        provider=provider,
         model=model,
         prompt_tokens=prompt_tokens,
         completion_tokens=completion_tokens,
@@ -441,6 +443,7 @@ async def proxy(req: ProxyRequest) -> Any:
         retry_result = None
         exc_proxy: ProxyError | None = None
         exc_retry: RetryExhausted | None = None
+        invocation_id: str | None = None
 
         try:
             retry_result = await retry_with_hint(
@@ -467,7 +470,7 @@ async def proxy(req: ProxyRequest) -> Any:
                     else (exc_retry.eval_result if exc_retry else None)
                 )
                 _eval_results = _last.results if _last else []
-                _persist_invocation(
+                invocation_id = _persist_invocation(
                     started_at=started_at,
                     ended_at=ended_at,
                     request_body=req.body,
@@ -499,6 +502,8 @@ async def proxy(req: ProxyRequest) -> Any:
         except (json.JSONDecodeError, ValueError):
             response_data = retry_result.response_text  # type: ignore[union-attr]
 
+        if invocation_id is not None:
+            _capture_usage(response_data, invocation_id, "agent", req.target)
         return _pass_body(
             retry_result.attempts,  # type: ignore[union-attr]
             response_data,

@@ -38,7 +38,9 @@ For each scored case in dataset mode, `eva run` writes:
   target's reply text), plus a `reasoning` artifact when a chat target
   returned reasoning text;
 - for chat targets: one `UsageRecordRecord` (`scope = agent`) with the
-  tokens the provider reported and the model latency, and one
+  tokens the provider reported, the model latency and an estimated cost
+  (null when the model has no known price); for URL targets, the same row
+  without latency when the reply is JSON with a `usage` object; and one
   `ToolCallRecord` per tool call in the reply (see
   [Tool-call log](evaluators-reference.md#tool-call-log));
 - one `CaseResultRecord` when the case is scored and the target answered.
@@ -49,9 +51,9 @@ For each scored case in dataset mode, `eva run` writes:
 case metadata), `error` (upstream failure text), and for chat targets
 `finish_reason`, `latency_ms` and `reasoning_artifact_id`.
 
-`eva run` records token counts but no cost: `estimated_cost_usd` stays
-empty, so cost figures in `eva usage report` and `eva compare` are
-`$0.000000` for runs.
+`estimated_cost_usd` is computed from the call's provider and model; where
+the model has no known price it stays null and `eva usage report` shows the
+cost as unknown rather than zero.
 
 ---
 
@@ -76,7 +78,7 @@ Per recorded request: one `InvocationRecord` (`status` `pass` or `fail`,
 empty); a `request` and a `response` artifact; one `EvaluatorResultRecord`
 per evaluator that ran, from the last attempt; and one `ToolCallRecord` per
 tool call the upstream agent emitted through the event sink. On
-`/v1/contract/invoke`, when the agent's reply is JSON with a `usage` object,
+`/v1/contract/invoke` and `/v1/proxy`, when the agent's reply is JSON with a `usage` object,
 one `UsageRecordRecord` (`scope = agent`, with an estimated cost where the
 model has a known price) points at the invocation through `invocation_id`.
 
@@ -179,10 +181,10 @@ contract versions are not pruned.
 |---|---|---|
 | `usage_id` | string (UUID) | Primary key. |
 | `invocation_id` | string | Foreign key to `InvocationRecord`. |
-| `scope` | string | `agent` is written by `eva run` and by `/v1/contract/invoke`. `evaluator_judge` and `tool` are reserved. |
-| `provider`, `model` | string | |
+| `scope` | string | `agent` is written by `eva run`, `/v1/contract/invoke` and `/v1/proxy`. `evaluator_judge` and `tool` are reserved. |
+| `provider`, `model` | string | Provider is the chat target's provider; for URL targets and the gateway, the table provider that prices the model id, else the id's `provider/` prefix, else null. Model is as the reply reported it. |
 | `prompt_tokens`, `completion_tokens`, `total_tokens` | int or null | As the provider reported them. |
-| `estimated_cost_usd` | float or null | Computed by `core/costing.py` where a writer calls it; otherwise null. |
+| `estimated_cost_usd` | float or null | Computed by `core/costing.py` when the row is written, from provider, model and token counts. Null (not 0) when the model is not in the price table or no token counts were reported. |
 | `latency_ms` | int or null | Model call latency. |
 | `raw_usage_json` | JSON string or null | Provider usage object. |
 

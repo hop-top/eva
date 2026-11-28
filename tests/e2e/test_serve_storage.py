@@ -200,7 +200,8 @@ def test_serve_records_gateway_traffic_in_default_db(tmp_path):
     good = next(r for r in rows if r[1] == "good")
     assert good[3] == out["invoke"].json()["request_id"]
     usage = _query(db, "select invocation_id, total_tokens from usagerecordrecord")
-    assert usage == [(good[4], 7)]
+    proxied = next(r for r in rows if r[0] == "gateway_proxy")
+    assert sorted(usage) == sorted([(good[4], 7), (proxied[4], 7)])
 
     shown = _eva(proj, "invocations", "show", "--id", good[4])
     assert shown.returncode == 0, shown.stderr

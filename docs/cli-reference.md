@@ -336,8 +336,20 @@ eva usage report --dataset my_suite
 ```
 
 Cost sums the `estimated_cost_usd` stored with each usage record. `eva run`
-stores token counts without a cost estimate, so for run data the cost
-columns read `$0.000000`; the token columns are real.
+(chat targets, and URL targets whose JSON reply has a `usage` object) and the
+gateway store it when they write the record, from the call's provider and
+model and the built-in price table (`core/costing.py`; OpenAI, Anthropic and
+Google models). A chat target prices under its `provider`; a gateway or URL
+reply only carries a model id, which is priced under the one table provider
+that lists it. `provider/model` ids (`openai/gpt-4o`) name the provider
+themselves. Model ids match exactly, ignoring case; a dated snapshot that is
+not in the table is not priced.
+
+A record whose model is not in the table, or that reported no token counts,
+has no cost (null, not zero). It adds to the token columns but not to the
+cost. When no record in a total or a model row could be priced, the cost
+reads `unknown`; when only some could, the cost is the sum of the priced ones
+followed by `+ N unpriced`. With no records at all the cost is `$0.000000`.
 
 ### Exit Codes:
 - `0`: Report shown (zeros when nothing matches).
