@@ -412,6 +412,7 @@ def compare_runs(
             ]
 
             total_cost: float = 0.0
+            priced = unpriced = 0
             model_counts: dict[str, int] = {}
             tokens = {"prompt_tokens": 0, "completion_tokens": 0, "total_tokens": 0}
             latencies: list[int] = []
@@ -422,7 +423,11 @@ def compare_runs(
                     )
                 ).all()
                 for ur in ur_rows:
-                    total_cost += ur.estimated_cost_usd or 0.0
+                    if ur.estimated_cost_usd is None:
+                        unpriced += 1
+                    else:
+                        priced += 1
+                        total_cost += ur.estimated_cost_usd
                     model_counts[ur.model] = model_counts.get(ur.model, 0) + 1
                     if ur.scope == "agent":
                         tokens["prompt_tokens"] += ur.prompt_tokens or 0
@@ -459,6 +464,8 @@ def compare_runs(
 
             return {
                 "total_cost_usd": total_cost,
+                "priced_records": priced,
+                "unpriced_records": unpriced,
                 "models": model_counts,
                 "per_evaluator": per_evaluator,
                 "invocation_count": len(inv_ids),
@@ -523,7 +530,12 @@ def compare_runs(
         ),
         "left_stats": left_stats,
         "right_stats": right_stats,
-        "cost_diff_usd": right_stats["total_cost_usd"] - left_stats["total_cost_usd"],
+        # A diff is only meaningful when every usage record on both sides was priced.
+        "cost_diff_usd": (
+            right_stats["total_cost_usd"] - left_stats["total_cost_usd"]
+            if not left_stats["unpriced_records"] and not right_stats["unpriced_records"]
+            else None
+        ),
         "evaluator_diffs": evaluator_diffs,
     }
 

@@ -487,13 +487,17 @@ def compare(
         _diff_int(ls["invocation_count"], rs["invocation_count"]),
     )
 
-    # Total cost
+    # Total cost: "unknown" when nothing was priced; no diff unless both sides are fully priced
     cost_diff = result["cost_diff_usd"]
-    cost_diff_str = _colorize_diff(f"${cost_diff:+.6f}", cost_diff, lower_is_better=True)
+    cost_diff_str = (
+        _colorize_diff(f"${cost_diff:+.6f}", cost_diff, lower_is_better=True)
+        if cost_diff is not None
+        else _NA
+    )
     summary.add_row(
         "Total cost (USD)",
-        f"${ls['total_cost_usd']:.6f}",
-        f"${rs['total_cost_usd']:.6f}",
+        _cost_text(ls["total_cost_usd"], ls["priced_records"], ls["unpriced_records"]),
+        _cost_text(rs["total_cost_usd"], rs["priced_records"], rs["unpriced_records"]),
         cost_diff_str,
     )
 
@@ -652,14 +656,22 @@ def failures_list(
 # eva usage report
 # ---------------------------------------------------------------------------
 
-def _cost_cell(stats: dict, width: int = 0) -> str:
-    """Cost for a usage-report row: "unknown" when no record could be priced."""
-    priced = int(stats["priced_records"])
-    unpriced = int(stats["unpriced_records"])
+def _cost_text(cost: float, priced: int, unpriced: int, width: int = 0) -> str:
+    """A cost cell: "unknown" when no record could be priced, "$X + N unpriced" for a mix."""
     if unpriced and not priced:
         return "unknown".rjust(width)
-    cost = f"${stats['estimated_cost_usd']:>{max(width - 1, 0)}.6f}"
-    return f"{cost} + {unpriced} unpriced" if unpriced else cost
+    text = f"${cost:>{max(width - 1, 0)}.6f}"
+    return f"{text} + {unpriced} unpriced" if unpriced else text
+
+
+def _cost_cell(stats: dict, width: int = 0) -> str:
+    """Cost for a usage-report row."""
+    return _cost_text(
+        stats["estimated_cost_usd"],
+        int(stats["priced_records"]),
+        int(stats["unpriced_records"]),
+        width,
+    )
 
 
 @usage_app.command("report")
