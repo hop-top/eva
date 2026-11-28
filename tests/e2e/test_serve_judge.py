@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import json
 import os
+import signal
 import socket
 import subprocess
 import sys
@@ -53,7 +54,7 @@ def _spawn(cwd: Path, port: int, *extra: str, env: dict | None = None):
          "--host", "127.0.0.1", "--port", str(port),
          "--contracts-dir", str(cwd / "contracts"), *extra],
         stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
-        cwd=cwd, env=_env(env),
+        cwd=cwd, env=_env(env), start_new_session=True,
     )
 
 
@@ -71,6 +72,14 @@ def _wait_healthy(proc, port: int, timeout: float = 20.0) -> None:
     raise AssertionError(f"Server did not start within {timeout}s")
 
 
+def _kill_group(proc) -> None:
+    """SIGKILL the server's whole process group (it runs in its own session)."""
+    try:
+        os.killpg(proc.pid, signal.SIGKILL)
+    except ProcessLookupError:
+        pass
+
+
 def _stop(proc) -> str:
     proc.terminate()
     try:
@@ -78,6 +87,7 @@ def _stop(proc) -> str:
     except subprocess.TimeoutExpired:
         proc.kill()
         proc.wait()
+    _kill_group(proc)
     return proc.stderr.read()
 
 
@@ -147,8 +157,10 @@ def test_bad_judge_config_stops_serve_at_start(tmp_path, mode):
     try:
         rc = proc.wait(timeout=30)
     except subprocess.TimeoutExpired:
-        proc.kill()
+        _kill_group(proc)
         raise AssertionError("serve kept running with an unbuildable judge")
+    finally:
+        _kill_group(proc)
     err = proc.stderr.read()
     assert rc == EXIT_BAD_INPUT, err
     assert "judge.api_key_env 'UNSET_JUDGE_KEY' is not set in the environment" in err

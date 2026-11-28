@@ -1,6 +1,7 @@
 # server/app.py — Eva Gateway FastAPI application
 from __future__ import annotations
 import os
+import sys
 from pathlib import Path
 from typing import Any, Callable, Sequence
 
@@ -95,12 +96,16 @@ def build_serve_storage(db: str | os.PathLike | None = None) -> SqliteStorage:
     return SqliteStorage(db_url=f"sqlite:///{db or DEFAULT_DB_PATH}")
 
 
-def create_serve_app() -> FastAPI:
-    """App factory for `eva serve` worker/reload processes.
+# Set by `eva serve` for processes that build their own app: a directory shared
+# with the launcher (children write `failed` / `ready` marker files there) and,
+# in reload mode, a flag.
+SERVE_STATE_DIR_ENV = "EVA_SERVE_STATE_DIR"
+SERVE_RELOAD_ENV = "EVA_SERVE_RELOAD"
+SERVE_FAILED_MARKER = "failed"
+SERVE_READY_MARKER = "ready"
 
-    Uvicorn needs an import string (not an app object) for multiple workers
-    or reload; each such process calls this to build its own app.
-    """
+
+def _build_serve_app() -> FastAPI:
     registry = ContractRegistry()
     contracts_dir = os.environ.get(SERVE_CONTRACTS_DIR_ENV, "")
     if contracts_dir and Path(contracts_dir).exists():
@@ -111,4 +116,46 @@ def create_serve_app() -> FastAPI:
     )
 
 
-app = create_app()
+def _abort_launcher(exc: Exception) -> None:
+    """Take the whole server down when a child process cannot build its app.
+
+    Uvicorn restarts a failed worker forever and keeps a reloader alive after
+    its child failed, so the child leaves a marker the launcher (which owns the
+    bound socket) watches for; it then stops every child and exits 2. Does
+    nothing outside a launched serve child and, in reload mode, after the first
+    successful build (a later bad edit waits for the next fix instead).
+    """
+    state = os.environ.get(SERVE_STATE_DIR_ENV)
+    if not state:
+        return
+    if os.environ.get(SERVE_RELOAD_ENV) and (Path(state) / SERVE_READY_MARKER).exists():
+        return
+    print(f"Error: {exc}", file=sys.stderr, flush=True)
+    (Path(state) / SERVE_FAILED_MARKER).touch()
+
+
+def create_serve_app() -> FastAPI:
+    """App factory for `eva serve` worker/reload processes.
+
+    Uvicorn needs an import string (not an app object) for multiple workers
+    or reload; each such process calls this to build its own app. A failure
+    here stops the whole server (see `_abort_launcher`).
+    """
+    try:
+        built = _build_serve_app()
+    except Exception as exc:
+        _abort_launcher(exc)
+        raise
+    state = os.environ.get(SERVE_STATE_DIR_ENV)
+    if state:
+        (Path(state) / SERVE_READY_MARKER).touch()
+    return built
+
+
+# Importing this module builds the default app, so a child that cannot import
+# it (same config errors) must stop the server too, not only its factory.
+try:
+    app = create_app()
+except Exception as exc:
+    _abort_launcher(exc)
+    raise

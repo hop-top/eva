@@ -1,5 +1,6 @@
 # tests/e2e/test_serve_command.py
 import os
+import signal
 import socket
 import subprocess
 import sys
@@ -36,6 +37,7 @@ def _spawn(port: int, *extra: str, redis_url: str | None = None):
         stderr=subprocess.PIPE,
         text=True,
         env=_env(redis_url),
+        start_new_session=True,
     )
 
 
@@ -60,6 +62,10 @@ def _stop(proc) -> str:
     except subprocess.TimeoutExpired:
         proc.kill()
         proc.wait()
+    try:  # servers run in their own session: reap any worker left in the group
+        os.killpg(proc.pid, signal.SIGKILL)
+    except ProcessLookupError:
+        pass
     return proc.stderr.read()
 
 
@@ -201,6 +207,7 @@ def test_serve_ignores_stray_env_no_auth_without_flag():
     proc = subprocess.Popen(
         [sys.executable, "-m", "cli.main", "serve", "--host", "127.0.0.1", "--port", str(port)],
         stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, env=env,
+        start_new_session=True,
     )
     try:
         _wait_healthy(proc, port)

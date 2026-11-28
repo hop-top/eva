@@ -35,8 +35,8 @@ eva serve [OPTIONS]
 | `EVA_NO_AUTH` | Set by `--no-auth` for worker and reload processes. Internal; do not set it yourself |
 | `EVA_SERVE_CONTRACTS_DIR` | Set by `eva serve` for worker and reload processes (contracts directory). Internal; do not set it yourself |
 | `EVA_SERVE_DB` | Set by `eva serve` for worker and reload processes (absolute path of the state db). Internal; pass `--db` instead |
-| `EVA_CONTRACTS_DIR` | Overrides `--contracts-dir` (not natively wired; set via shell) |
-| `OTEL_EXPORTER_OTLP_ENDPOINT` | OTEL collector endpoint (used by eva-otlp) |
+| `EVA_SERVE_STATE_DIR` | Set by `eva serve` for worker and reload processes (marker directory a child uses to report a failed start). Internal; do not set it yourself |
+| `EVA_SERVE_RELOAD` | Set by `eva serve --reload`. Internal; do not set it yourself |
 
 > Note: Eva reads `EVA_REDIS_URL` at import time (`server/auth.py`). Set before
 > launch; hot-reload does not re-read it.
@@ -98,6 +98,20 @@ code is `2`, before a port is bound.
 ```
 Error: judge.api_key_env 'MY_JUDGE_KEY' is not set in the environment
 ```
+
+### Refused starts
+
+A refused start binds no port and leaves no process running, in every serve
+mode. Refusals: a judge configuration that cannot be built, an invalid
+`observability:` setting in `eva.yaml`, and no key store without `--no-auth`.
+Each prints on stderr and exits `2` before uvicorn starts.
+
+With `--workers` or `--reload`, the launching process builds the app once,
+through the same factory the workers use, before it starts any of them. If a
+worker (or the first reload child) still cannot build its app, the whole server
+stops: the error prints, every child is terminated, and the exit code is `2`.
+Under `--reload`, a bad edit after the first successful start does not stop the
+server; it waits for the next change.
 
 ---
 
