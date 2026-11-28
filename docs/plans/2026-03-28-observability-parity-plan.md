@@ -173,7 +173,7 @@ Store raw payloads out-of-line.
 Fields:
 
 - `artifact_id`
-- `kind` enum: `request | response | retrieval | tool_args | tool_result | annotation_attachment`
+- `kind` enum: `request | response | retrieval | tool_args | tool_result`
 - `content_type`
 - `storage_backend` enum: `inline | sqlite_blob | file`
 - `text_content` nullable
