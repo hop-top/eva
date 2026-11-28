@@ -127,6 +127,28 @@ def test_annotate_add_minimal_fields(tmp_path):
     assert annotations[0].score is None
 
 
+def test_annotate_add_unknown_invocation_refused(tmp_path):
+    """Unknown invocation id: exit 1, message on stderr, nothing written."""
+    db = str(tmp_path / "eva.db")
+    known = _seed_invocation(db)
+
+    result = run_eva(
+        "annotate", "add",
+        "--invocation", "no-such-invocation",
+        "--label", "wrong",
+        "--db", db,
+    )
+    assert result.returncode == 1
+    assert "no-such-invocation" in result.stderr
+    assert "not found" in result.stderr.lower()
+    assert "saved" not in (result.stdout + result.stderr).lower()
+
+    from core.storage import SqliteStorage
+    storage = SqliteStorage(db_url=f"sqlite:///{db}")
+    assert storage.list_annotations("no-such-invocation") == []
+    assert storage.list_annotations(known) == []
+
+
 # ---------------------------------------------------------------------------
 # annotate list
 # ---------------------------------------------------------------------------
