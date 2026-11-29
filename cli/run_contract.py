@@ -48,6 +48,7 @@ class EvaluatorOutcome:
     passed: bool
     reason: str | None
     duration_ms: int
+    applicable: bool = True
 
 
 @dataclass
@@ -73,6 +74,7 @@ class ContractRunReport:
                         "min_score": o.min_score,
                         "score": o.score,
                         "passed": o.passed,
+                        "applicable": o.applicable,
                         "reason": o.reason,
                         "duration_ms": o.duration_ms,
                     }
@@ -114,7 +116,9 @@ def _load_input(input_path: str) -> str:
     return _load_text(input_path, "input")
 
 
-def _passed(score: float, mode: str, min_score: float) -> bool:
+def _passed(
+    score: float, mode: str, min_score: float, *, applicable: bool = True
+) -> bool:
     """Decide pass/fail per evaluator mode.
 
     NOTE: keep in sync with core/models.py::Result.compute_passed
@@ -123,6 +127,8 @@ def _passed(score: float, mode: str, min_score: float) -> bool:
     + the eva[server] extras into the standalone CLI. If you change
     either, update both.
     """
+    if applicable is False:
+        return True
     if mode == "warn":
         return True
     if mode == "threshold":
@@ -148,14 +154,18 @@ async def _run_judges(jobs: list[tuple[Any, str]], prompt: str):
 
 
 def _outcome(ref, score: Score, dur_ms: int) -> EvaluatorOutcome:
+    applicable = (score.metadata or {}).get("applicable") is not False
     return EvaluatorOutcome(
         name=ref.name,
         mode=ref.mode,
         min_score=ref.min_score,
         score=score.value,
-        passed=_passed(score.value, ref.mode, ref.min_score),
+        passed=_passed(
+            score.value, ref.mode, ref.min_score, applicable=applicable
+        ),
         reason=score.reason,
         duration_ms=dur_ms,
+        applicable=applicable,
     )
 
 
@@ -233,7 +243,7 @@ def evaluate_contract(
             ref, idx = slot
             score, dur_ms = judged[idx]
             outcomes.append(_outcome(ref, score, dur_ms))
-    overall_pass = all(o.passed for o in outcomes)
+    overall_pass = all(o.passed for o in outcomes if o.applicable)
 
     total_ms = int((time.monotonic() - started) * 1000)
     return ContractRunReport(
@@ -253,10 +263,10 @@ def _format_text(report: ContractRunReport, quiet: bool) -> str:
     for o in report.outcomes:
         if quiet and o.passed:
             continue
-        icon = "PASS" if o.passed else "FAIL"
+        icon = "N/A" if not o.applicable else ("PASS" if o.passed else "FAIL")
         head = f"  [{icon}] {o.name} (mode={o.mode}, score={o.score:.2f}, {o.duration_ms}ms)"
         lines.append(head)
-        if o.reason and not o.passed:
+        if o.reason and (not o.passed or not o.applicable):
             lines.append(f"    reason: {o.reason}")
     if report.skipped:
         lines.append(f"  skipped (no factory): {', '.join(report.skipped)}")
@@ -264,8 +274,13 @@ def _format_text(report: ContractRunReport, quiet: bool) -> str:
         name, _, reason = entry.partition(": ")
         lines.append(f"  skipped: {name} ({reason})")
     status = "PASSED" if report.passed else "FAILED"
-    n_pass = sum(1 for o in report.outcomes if o.passed)
-    lines.append(f"\n{status}  {n_pass}/{len(report.outcomes)} evaluators  ({report.duration_ms}ms)")
+    counted = [o for o in report.outcomes if o.applicable]
+    n_pass = sum(1 for o in counted if o.passed)
+    na_count = len(report.outcomes) - len(counted)
+    na_suffix = f" ({na_count} N/A)" if na_count else ""
+    lines.append(
+        f"\n{status}  {n_pass}/{len(counted)} evaluators{na_suffix}  ({report.duration_ms}ms)"
+    )
     return "\n".join(lines)
 
 

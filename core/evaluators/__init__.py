@@ -24,11 +24,13 @@ from core.evaluators.language import LanguageEvaluator
 from core.evaluators.last_paragraph_regex import LastParagraphRegexEvaluator
 from core.evaluators.llm_judge import (
     HallucinationEvaluator,
+    JudgeParseError,
     RelevanceEvaluator,
     SafetyEvaluator,
     TaskCompletionEvaluator,
     ToneEvaluator,
     parse_score,
+    parse_verdict,
 )
 from core.evaluators.markdown_structure import MarkdownStructureEvaluator
 from core.evaluators.mood import MoodEvaluator
@@ -179,5 +181,7 @@ __all__ = [
     "ProseAssertionEvaluator",
     "ToolCallMatchEvaluator",
     "EVALUATOR_REGISTRY",
+    "JudgeParseError",
     "parse_score",
+    "parse_verdict",
 ]

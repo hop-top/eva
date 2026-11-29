@@ -261,11 +261,17 @@ def build_record(
     must not be recorded (upstream error, or no evaluator applied)."""
     if not results or is_upstream_error(r.evaluator for r in results):
         return None
-    vals = [r.score.value for r in results if isinstance(r.score.value, (int, float))]
+    applicable = [
+        r for r in results
+        if (r.score.metadata or {}).get("applicable") is not False
+    ]
+    if not applicable:
+        return None
+    vals = [r.score.value for r in applicable if isinstance(r.score.value, (int, float))]
     return CaseResult(
         dataset=dataset, target_id=target_id, case=case,
         case_hash=hash_of(case_hash_hex),
-        passed=all(r.passed for r in results),
+        passed=all(r.passed for r in applicable),
         score=(sum(vals) / len(vals)) if vals else None,
         evaluators=[
             EvaluatorOutcome(name=r.evaluator, passed=r.passed,

@@ -82,6 +82,9 @@ class Result(BaseModel):
         # NOTE: keep in sync with cli/run_contract.py::_passed
         # (standalone CLI duplicates this logic to avoid the
         # eva[server] extras dep). If you change either, update both.
+        if (self.score.metadata or {}).get("applicable") is False:
+            self.passed = True
+            return self
         if self.mode == "binary":
             self.passed = self.score.value == 1.0
         elif self.mode == "threshold":

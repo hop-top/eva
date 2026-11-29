@@ -1,6 +1,5 @@
 # tests/unit/test_models.py
-from datetime import datetime
-from core.models import Score, Result, Contract, RetryPolicy, Run, EvaluatorRef
+from core.models import Score, Result, Contract, RetryPolicy
 
 def test_score_value_range():
     s = Score(value=0.5)
@@ -61,3 +60,40 @@ def test_contract_minimal():
         retry_policy=RetryPolicy()
     )
     assert c.consumer is None
+
+
+def test_result_not_applicable_always_passes():
+    for mode in ("binary", "threshold", "warn"):
+        r = Result(
+            test_id="t1",
+            evaluator="tone",
+            score=Score(value=0.0, reason="not applicable", metadata={"applicable": False}),
+            mode=mode,
+            min_score=0.9,
+            duration_ms=5,
+            trace_id=None,
+        )
+        assert r.passed is True
+
+
+def test_result_applicable_true_enforces_mode():
+    r_bin = Result(
+        test_id="t1",
+        evaluator="tone",
+        score=Score(value=0.0, metadata={"applicable": True}),
+        mode="binary",
+        duration_ms=5,
+        trace_id=None,
+    )
+    assert r_bin.passed is False
+
+    r_thr = Result(
+        test_id="t1",
+        evaluator="tone",
+        score=Score(value=0.4, metadata={"applicable": True}),
+        mode="threshold",
+        min_score=0.8,
+        duration_ms=5,
+        trace_id=None,
+    )
+    assert r_thr.passed is False
