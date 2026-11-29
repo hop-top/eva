@@ -76,6 +76,7 @@ class Result(BaseModel):
     passed: bool = False
     duration_ms: int
     trace_id: str | None = None
+    attempt_index: int = 0
 
     @model_validator(mode="after")
     def compute_passed(self) -> "Result":
@@ -112,6 +113,11 @@ class Run(BaseModel):
     categories: dict[str, CategoryScore] = {}
     # Set by `eva run --since`: accuracy on cases added since a date.
     since: SinceScore | None = None
+    repeat: int = 1
+    k: int = 1
+    pass_at_1: float | None = None
+    pass_at_k: float | None = None
+    pass_pow_k: float | None = None
 
 
 # ---------------------------------------------------------------------------
@@ -162,6 +168,7 @@ class Invocation(BaseModel):
     response_artifact_id: Optional[str] = None  # FK to Artifact
     retrieval_artifact_id: Optional[str] = None # FK to Artifact
     metadata_json: Optional[str] = None
+    attempt_index: int = 0
 
 
 class EvaluatorResult(BaseModel):
