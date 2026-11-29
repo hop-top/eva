@@ -1,7 +1,7 @@
-# Uncomment after hop-top/eva-ee is initialized:
-# [submodule "ee"]
-#     path = ee
-#     url = git@github.com:hop-top/eva-ee.git
+# Optional private Enterprise Edition submodule.
+# `update = none` skips it during recursive submodule updates and `git+https` installs.
+# EE contributors opt in explicitly: `git submodule update --init --checkout ee`
 [submodule "ee"]
 	path = ee
 	url = git@github.com:hop-top/eva-ee.git
+	update = none
