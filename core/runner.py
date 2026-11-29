@@ -14,6 +14,7 @@ from core.case_results import build_record
 from core.costing import estimate_cost, provider_of, usage_from_reply
 from core.dataset import Dataset, case_hash
 from core.evaluators.errors import JudgeAdapterRequired, build_evaluator
+from core.evaluators.judge_support import run_judge
 from core.events import EventSink, NullEventSink
 from core.models import (
     Artifact, EvaluatorResult, Invocation, Result, Run, Score, UsageRecord,
@@ -267,8 +268,8 @@ class Runner:
                             for k, v in eval_ctx.items()
                             if k not in ("test",)
                         }
-                        score = await evaluate(
-                            prompt=test.input, response=response, **judge_ctx
+                        score = await run_judge(
+                            instance, test.input, response, **judge_ctx
                         )
                     else:
                         score = instance.run(response)

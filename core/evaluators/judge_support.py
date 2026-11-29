@@ -81,10 +81,14 @@ def build_judge(factory: Any, cfg: dict, llm_adapter: Any) -> tuple[Any | None, 
         return None, f"invalid evaluator config ({e})"
 
 
-async def run_judge(evaluator: Any, prompt: str, response: str) -> Score:
+async def run_judge(
+    evaluator: Any, prompt: str, response: str, **context: Any
+) -> Score:
     """Score ``(prompt, response)``; a failed judge call yields a 0.0 Score."""
     try:
-        return await evaluator.evaluate(prompt=prompt, response=response)
+        return await evaluator.evaluate(
+            prompt=prompt, response=response, **context
+        )
     except Exception as e:  # endpoint down, timeout, auth, ...
         msg = (str(e).strip().splitlines() or [""])[0]
         return Score(
