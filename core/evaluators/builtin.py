@@ -52,12 +52,17 @@ from core.evaluators.key_facts import make_key_facts
 from core.evaluators.json_schema_valid import JsonSchemaEvaluator
 from core.evaluators.language import LanguageEvaluator
 from core.evaluators.llm_judge import (
+    ConversationCompletenessEvaluator,
     CriteriaJudgeEvaluator,
     HallucinationEvaluator,
+    KnowledgeRetentionEvaluator,
     RelevanceEvaluator,
+    RoleAdherenceEvaluator,
     SafetyEvaluator,
     TaskCompletionEvaluator,
     ToneEvaluator,
+    TurnFaithfulnessEvaluator,
+    TurnRelevancyEvaluator,
 )
 from core.evaluators.last_paragraph_regex import LastParagraphRegexEvaluator
 from core.evaluators.markdown_structure import MarkdownStructureEvaluator
@@ -153,6 +158,14 @@ def _sentence_paragraph_count(cfg: dict, _llm: Any) -> Any:
         ),
         min=cv.opt_integer(cfg, "min"),
         max=cv.opt_integer(cfg, "max"),
+    )
+
+
+def _role_adherence(cfg: dict, llm: Any) -> RoleAdherenceEvaluator:
+    persona = cv.string(cfg, "persona", "assistant")
+    return RoleAdherenceEvaluator(
+        llm_adapter=_require_llm(llm, "role_adherence"),
+        persona=persona,
     )
 
 
@@ -279,6 +292,21 @@ BUILTIN_EVALUATOR_FACTORIES: dict[str, EvaluatorFactory] = {
     "safety": lambda cfg, llm: SafetyEvaluator(
         llm_adapter=_require_llm(llm, "safety"),
     ),
+
+    # Multi-turn LLM-judge evaluators (require conversation_history)
+    "knowledge_retention": lambda cfg, llm: KnowledgeRetentionEvaluator(
+        llm_adapter=_require_llm(llm, "knowledge_retention"),
+    ),
+    "conversation_completeness": lambda cfg, llm: ConversationCompletenessEvaluator(
+        llm_adapter=_require_llm(llm, "conversation_completeness"),
+    ),
+    "turn_relevancy": lambda cfg, llm: TurnRelevancyEvaluator(
+        llm_adapter=_require_llm(llm, "turn_relevancy"),
+    ),
+    "turn_faithfulness": lambda cfg, llm: TurnFaithfulnessEvaluator(
+        llm_adapter=_require_llm(llm, "turn_faithfulness"),
+    ),
+    "role_adherence": _role_adherence,
 
     # P1 US-032 tool-use (agent B) — LLM-judge
     "tool_correctness": lambda cfg, llm: ToolCorrectnessEvaluator(

@@ -23,13 +23,18 @@ from core.evaluators.json_schema_valid import JsonSchemaEvaluator
 from core.evaluators.language import LanguageEvaluator
 from core.evaluators.last_paragraph_regex import LastParagraphRegexEvaluator
 from core.evaluators.llm_judge import (
+    ConversationCompletenessEvaluator,
     CriteriaJudgeEvaluator,
     HallucinationEvaluator,
     JudgeParseError,
+    KnowledgeRetentionEvaluator,
     RelevanceEvaluator,
+    RoleAdherenceEvaluator,
     SafetyEvaluator,
     TaskCompletionEvaluator,
     ToneEvaluator,
+    TurnFaithfulnessEvaluator,
+    TurnRelevancyEvaluator,
     parse_score,
     parse_verdict,
 )
@@ -80,6 +85,13 @@ EVALUATOR_REGISTRY = {
     "tone": ToneEvaluator,
     "task_completion": TaskCompletionEvaluator,
     "safety": SafetyEvaluator,
+
+    # Multi-turn LLM-judge
+    "knowledge_retention": KnowledgeRetentionEvaluator,
+    "conversation_completeness": ConversationCompletenessEvaluator,
+    "turn_relevancy": TurnRelevancyEvaluator,
+    "turn_faithfulness": TurnFaithfulnessEvaluator,
+    "role_adherence": RoleAdherenceEvaluator,
 
     # P1 Tier-1 new (agent A) — programmatic
     "mood": MoodEvaluator,
@@ -147,6 +159,11 @@ __all__ = [
     "ToneEvaluator",
     "TaskCompletionEvaluator",
     "SafetyEvaluator",
+    "KnowledgeRetentionEvaluator",
+    "ConversationCompletenessEvaluator",
+    "TurnRelevancyEvaluator",
+    "TurnFaithfulnessEvaluator",
+    "RoleAdherenceEvaluator",
     "MoodEvaluator",
     "LanguageEvaluator",
     "ForbiddenPhrasesEvaluator",

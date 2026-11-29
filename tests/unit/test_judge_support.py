@@ -5,11 +5,15 @@ import pytest
 
 from core.evaluators.builtin import BUILTIN_EVALUATOR_FACTORIES
 from core.evaluators.judge_support import (
+    JUDGE_MULTI_TURN,
     JUDGE_NEEDS,
+    JUDGE_PER_TURN,
     JUDGE_PROMPT_ONLY,
     NO_JUDGE_REASON,
     build_judge,
+    case_missing_input_reason,
     judge_skip_reason,
+    missing_input_reason,
     run_judge,
 )
 
@@ -234,3 +238,30 @@ async def test_run_judge_respects_custom_max_retries():
     assert ev.calls == 1
     assert score.value == 0.0
     assert score.reason == "judge error: RuntimeError: boom"
+
+
+def test_multi_turn_sets_and_skip_reasons():
+    expected = frozenset({
+        "knowledge_retention",
+        "conversation_completeness",
+        "turn_relevancy",
+        "turn_faithfulness",
+        "role_adherence",
+    })
+    assert JUDGE_MULTI_TURN == expected
+    assert JUDGE_PER_TURN == frozenset({"turn_relevancy", "turn_faithfulness"})
+    for name in expected:
+        assert JUDGE_NEEDS[name] == ("conversation history", None)
+        assert name not in JUDGE_PROMPT_ONLY
+        why = judge_skip_reason(name, {}, _err(name), _Adapter(), "the gateway")
+        assert why is not None and "needs conversation history" in why
+        assert "needs conversation history" in (
+            missing_input_reason(name, {}, "a contract run") or ""
+        )
+        assert case_missing_input_reason(name, {}, {}) == "needs conversation history"
+        assert (
+            case_missing_input_reason(
+                name, {}, {"conversation_history": [{"role": "user", "content": "hi"}]}
+            )
+            is None
+        )
