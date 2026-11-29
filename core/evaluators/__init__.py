@@ -23,6 +23,7 @@ from core.evaluators.json_schema_valid import JsonSchemaEvaluator
 from core.evaluators.language import LanguageEvaluator
 from core.evaluators.last_paragraph_regex import LastParagraphRegexEvaluator
 from core.evaluators.llm_judge import (
+    CriteriaJudgeEvaluator,
     HallucinationEvaluator,
     JudgeParseError,
     RelevanceEvaluator,
@@ -94,6 +95,7 @@ EVALUATOR_REGISTRY = {
     "plan_adherence": PlanAdherenceEvaluator,
     "plan_quality": PlanQualityEvaluator,
     "geval": GEvalEvaluator,
+    "criteria_judge": CriteriaJudgeEvaluator,
 
     # P2 RAG (agent C) — LLM-judge, domain-prefixed
     "rag:faithfulness": RAGFaithfulnessEvaluator,
@@ -156,6 +158,7 @@ __all__ = [
     "PlanAdherenceEvaluator",
     "PlanQualityEvaluator",
     "GEvalEvaluator",
+    "CriteriaJudgeEvaluator",
     "RAGFaithfulnessEvaluator",
     "RAGContextualRelevancyEvaluator",
     "RAGContextualPrecisionEvaluator",

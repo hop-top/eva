@@ -52,6 +52,7 @@ from core.evaluators.key_facts import make_key_facts
 from core.evaluators.json_schema_valid import JsonSchemaEvaluator
 from core.evaluators.language import LanguageEvaluator
 from core.evaluators.llm_judge import (
+    CriteriaJudgeEvaluator,
     HallucinationEvaluator,
     RelevanceEvaluator,
     SafetyEvaluator,
@@ -95,6 +96,18 @@ def _require_llm(llm: Any | None, name: str) -> Any:
             f"evaluator {name!r} requires an llm_adapter; none was provided"
         )
     return llm
+
+
+def _criteria_judge(cfg: dict, llm: Any) -> CriteriaJudgeEvaluator:
+    adapter = _require_llm(llm, "criteria_judge")
+    if "criteria" not in cfg:
+        raise KeyError("criteria")
+    return CriteriaJudgeEvaluator(
+        llm_adapter=adapter,
+        criteria=cfg["criteria"],
+        default_min_score=cfg.get("default_min_score", 0.5),
+        name=cfg.get("name", "criteria_judge"),
+    )
 
 
 def _json_schema(cfg: dict, _llm: Any) -> Any:
@@ -291,6 +304,7 @@ BUILTIN_EVALUATOR_FACTORIES: dict[str, EvaluatorFactory] = {
         criteria=cfg["criteria"],
         name=cfg.get("name", "geval"),
     ),
+    "criteria_judge": _criteria_judge,
 
     # P2 RAG (agent C) — LLM-judge, domain-prefixed keys
     "rag:faithfulness": lambda cfg, llm: RAGFaithfulnessEvaluator(
