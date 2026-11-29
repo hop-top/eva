@@ -46,6 +46,8 @@ Loads a dataset of test cases and calls a live agent for each.
 | `--category NAME` | With `--missing`. Only cases whose `metadata.category` equals `NAME`. |
 | `--limit N` | With `--missing`. At most `N` cases: the first `N` missing ones, in dataset order. `N` below `1`: exit `2`. |
 | `--dry-run` | Optional. Print the case ids that would run and exit `0`: no target call, nothing stored. |
+| `--repeat N` | Optional. Run each scored case `N` times (default `1`) and report `pass@1`, `pass@k`, and `pass^k`. `N < 1`: exit `2`. |
+| `--k K` | Optional. `k` for `pass@k` and `pass^k` (default: `--repeat`; requires `1 <= k <= repeat`, else exit `2`). |
 | `--format` | Optional. `text` (default) or `json`. |
 
 ```bash
@@ -54,12 +56,49 @@ eva run --dataset evals/my_suite.yaml --target http://localhost:8000/chat
 # Chat target: call an OpenAI-compatible model directly
 eva run --dataset evals/coding.yaml --no-tui \
   --provider openai --base-url http://localhost:12000/v1 --model my-local-model
+
+# Repeated runs for pass@k / pass^k reliability metrics
+eva run --dataset evals/my_suite.yaml --repeat 5 --k 3 --format json
 ```
 
 Chat target flags merge over the dataset's `target:` mapping (flags win);
 they cannot be combined with `--target` (exit `2`). See
 [dataset-reference.md](dataset-reference.md). Each run prints its
 `Run: <id>` for `eva runs show --run-id <id>` / `eva compare`.
+
+### Repeated runs (`--repeat`, `--k`)
+
+With `--repeat N` (`N > 1`), each scored case executes `N` attempts
+(`attempt_index` `0..N-1`) and computes unbiased reliability estimates over
+scored attempts:
+
+- `pass@1 = c / n` — empirical single-attempt pass rate.
+- `pass@k = 1 - C(n - c, k) / C(n, k)` — probability at least 1 of `k` samples passes.
+- `pass^k = C(c, k) / C(n, k)` — probability all `k` samples pass.
+
+Text output appends a `Repeat: n=N, k=K` block; `--format json` includes
+`repeat`, `k`, `pass_at_1`, `pass_at_k`, and `pass_pow_k` on the top-level `Run`
+(arithmetic means across scored cases) and per-case `attempts`, `passed_attempts`,
+`pass_at_1`, `pass_at_k`, and `pass_pow_k` under `cases[]`. Exit code is `0` only
+when every attempt passes, else `1`. `--repeat` and `--k` apply to dataset mode
+only (exit `2` with `--contract`).
+
+### Multi-turn datasets (`ConversationDataset` auto-detection)
+
+`eva run --dataset` automatically loads a dataset (YAML, JSONL, or directory) as a
+`ConversationDataset` when `conversation: true` is set or any test case defines
+`turns` or `goal`:
+
+- **Scripted replay** (`turns` without `goal`): sends each `user` turn in order
+  with accumulated conversation history (`messages`) to the target, persists the
+  full transcript as a `transcript` artifact in SQLite, scores per-turn judges
+  (`turn_relevancy`, `turn_faithfulness`) with `turn_index`, and runs
+  conversation-level evaluators on the completed transcript.
+- **Goal-driven simulation** (`goal` set): uses the configured judge model as a
+  simulated user (`persona`, `goal`, `max_turns`) that generates follow-up user
+  messages until it replies `DONE` or `max_turns` is reached. Requires a configured
+  judge/simulator model (`EVA_JUDGE_MODEL` or `judge.model`); otherwise `eva run`
+  exits `2` before calling the target.
 
 ### Running only missing cases
 
@@ -157,14 +196,20 @@ eva run --contract contracts/my.yaml --input artifacts/response.txt \
 - `2` also, in dataset mode: an evaluator's configuration is invalid; the message
   names the evaluator and the problem and no target call is made (see
   [evaluators-reference.md](evaluators-reference.md#invalid-evaluator-configuration)).
-- `2` also: `--category`/`--limit` without `--missing`, `--limit` below `1`, or
-  `--missing`/`--dry-run`/`--category`/`--limit` with `--contract`.
+- `2` also: `--category`/`--limit` without `--missing`, `--limit` below `1`,
+  `--repeat` below `1`, `--k` outside `1..repeat`, or
+  `--missing`/`--dry-run`/`--category`/`--limit`/`--repeat`/`--k` with `--contract`.
+- `2` also: a goal-driven `ConversationDataset` run without a configured judge model
+  (`EVA_JUDGE_MODEL` or `judge.model`); no target call is made.
 - `3`: Dataset mode only: the dataset is append-only and its integrity check
   failed (see [`eva dataset`](#eva-dataset)); nothing ran.
 
 Judge evaluators run when a judge is configured and a prompt is given; see
 [llm-evaluators.md](llm-evaluators.md#judge-evaluators-in-contract-mode). Otherwise
-they are listed under `skipped_judge` with a reason; exit code unaffected.
+they are listed under `skipped_judge` with a reason; exit code unaffected. In
+standalone contract `--format json` output, each evaluator entry includes
+`applicable` (`false` when the judge returned N/A, excluded from pass/fail), and
+the top-level report includes `judge_tokens` (int) and `judge_cost_usd` (`float | null`).
 
 ### Output sinks (standalone mode):
 - On **pass**: report goes to **stdout** (pipe-safe).
@@ -328,9 +373,11 @@ eva failures list --evaluator contains --model gpt-4o --limit 20
 
 ## `eva usage report`
 
-Token totals and cost by model, over every stored invocation or only those
+Token totals and cost by model and scope, over every stored invocation or only those
 matching the filters. Prints the invocation count, prompt, completion and
-total tokens, estimated cost in USD, and a per-model table.
+total tokens, estimated cost in USD, a **Breakdown by Model** table, and a
+**Breakdown by Scope** table separating `agent`, `evaluator_judge`, and
+`user_simulator` usage.
 
 | Flag | Description |
 |---|---|

@@ -64,7 +64,11 @@ Under `eva serve`, `/v1/proxy` and `/v1/contract/invoke` record each answered
 request (`200` pass, `422` violation) in the state db (`.eva/state.db`, or the
 file given with `eva serve --db`); `/v1/contract/evaluate` records nothing.
 `request_id` in the response body is the `request_id` on the stored
-invocation. Details: [Gateway traffic](observability-data-model.md#gateway-traffic).
+invocation. When LLM-judge evaluators run on `/v1/proxy` or
+`/v1/contract/invoke`, their token and cost usage is also persisted as
+`UsageRecord` rows with `scope="evaluator_judge"` linked to the invocation
+(reported in `eva usage report` under **Breakdown by Scope**). Details:
+[Gateway traffic](observability-data-model.md#gateway-traffic).
 
 ---
 
@@ -91,10 +95,12 @@ X-Eva-Key: <key>
       "config":    {}
     }
   ],
-  "max_retries": 0,
-  "hint":        "<string|null>",
-  "backoff_ms":  0,
-  "prompt_field": "<string|null>"
+  "max_retries":   0,
+  "hint":          "<string|null>",
+  "backoff_ms":    0,
+  "prompt_field":  "<string|null>",
+  "history_field": "<string|null>",
+  "persona":       "<string|null>"
 }
 ```
 
@@ -108,10 +114,15 @@ X-Eva-Key: <key>
 | `hint` | str | no | `null` | Injected as `_eva_hint` on retries |
 | `backoff_ms` | int | no | `0` | Sleep between retries (ms) |
 | `prompt_field` | str | no | `null` | Top-level key of `body` holding the prompt for judge evaluators |
+| `history_field` | str | no | `null` | Top-level key of `body` holding a `[{"role", "content"}]` list for multi-turn judge evaluators |
+| `persona` | str | no | `null` | Per-request persona override for `role_adherence` |
 
-**Evaluator `name` values (built-in):** `contains`, `regex`, `json_schema_valid`, `no_pii`.
-LLM-judge evaluators (for example `relevance`) also work when a judge is
-configured; see [Judge evaluators in the gateway](llm-evaluators.md#judge-evaluators-in-the-gateway).
+**Evaluator `name` values (built-in):** `contains`, `regex`, `json_schema_valid`, `no_pii`,
+and every evaluator registered in `BUILTIN_EVALUATOR_FACTORIES` including
+LLM-judge evaluators (`relevance`, `criteria_judge`, and multi-turn judges
+`knowledge_retention`, `conversation_completeness`, `turn_relevancy`,
+`turn_faithfulness`, `role_adherence`) when a judge is configured; see
+[Judge evaluators in the gateway](llm-evaluators.md#judge-evaluators-in-the-gateway).
 
 #### Response — pass (`200`)
 
@@ -160,8 +171,10 @@ Content-Type: application/json
 X-Eva-Key: <key>
 
 {
-  "contract": "<contract-name>",
-  "body":     {}
+  "contract":      "<contract-name>",
+  "body":          {},
+  "history_field": "<string|null>",
+  "persona":       "<string|null>"
 }
 ```
 
@@ -169,6 +182,8 @@ X-Eva-Key: <key>
 |-------|------|----------|-------------|
 | `contract` | str | yes | Contract name as defined in YAML `name:` field |
 | `body` | object | no | Request body forwarded to agent |
+| `history_field` | str | no | Optional override for the contract's `history_field` (top-level key of `body` holding `[{"role", "content"}]` turns for multi-turn judges) |
+| `persona` | str | no | Optional per-request persona override for `role_adherence` |
 
 #### Response — pass (`200`)
 
@@ -288,7 +303,11 @@ contracts without judge evaluators are unchanged.
 A `422` body has the same `skipped` entry next to `violations`. The reasons are:
 `no judge model configured`; `needs <inputs>, which the gateway cannot supply
 (use dataset mode)`; `judge evaluators need the request prompt: set prompt_field`;
-`request body has no field '<name>'`; `request body field '<name>' is not a string`.
+`request body has no field '<name>'`; `request body field '<name>' is not a string`;
+and for multi-turn judges: `needs conversation history: set history_field`,
+`request body has no field '<name>'`, `request body field '<name>' is not a list`,
+`request body field '<name>' is empty`, `request body field '<name>' item <n> is not an object`,
+or `request body field '<name>' item <n> is not a valid turn`.
 The `400`, `404` and `503` bodies never carry `skipped`.
 
 A request whose JSON envelope is malformed (for example `contract` missing)
@@ -380,7 +399,9 @@ curl -sS -X POST http://localhost:8080/v1/contract/evaluate \
 |-------|------|----------|-------------|
 | `contract` | str | yes | Contract name as defined in YAML `name:` field |
 | `output` | str or object | yes | The output to evaluate |
-| `prompt` | str | no | The prompt the output answers; judge evaluators score it against `output`. An empty string is rejected |
+| `prompt` | str | no | The prompt the output answers; judge evaluators score it against `output`. An empty string is rejected. When omitted and `messages` is provided, inferred from the last `user` message |
+| `messages` | array of `{role, content}` | no | Conversation history (`role`: `system` \| `user` \| `assistant`) enabling multi-turn judges (`knowledge_retention`, `conversation_completeness`, `turn_relevancy`, `turn_faithfulness`, `role_adherence`) |
+| `persona` | str | no | Per-request persona override for `role_adherence` |
 
 `output` as a string is evaluated as-is. `output` as an object is serialised
 to JSON text before evaluation, so an evaluator with `field: stdout` reads the
@@ -428,18 +449,23 @@ There is no `attempts` and no `response` key: nothing was called.
 }
 ```
 
-#### Judge evaluators and `prompt`
+#### Judge evaluators, `prompt`, and `messages`
 
-Judge evaluators run when a judge is configured and `prompt` is sent; the
-judge scores `prompt` against `output`. Without `prompt` they are skipped, and
-the `200` or `422` body gains a `skipped` list (absent when nothing was
-skipped):
+Single-turn judge evaluators run when a judge is configured and `prompt` is sent
+(or inferred from the last `user` turn in `messages`); the judge scores `prompt`
+against `output`. Multi-turn judge evaluators (`knowledge_retention`,
+`conversation_completeness`, `turn_relevancy`, `turn_faithfulness`,
+`role_adherence`) run when `messages` is a non-empty list of `{role, content}`
+turns; pass `persona` to override `role_adherence`'s configured persona for the
+request. Without `prompt` or `messages`, the corresponding judges are skipped and
+the `200` or `422` body gains a `skipped` list (absent when nothing was skipped):
 
 ```json
 {
   "eva_status": "pass",
   "skipped": [
-    {"evaluator": "relevance", "reason": "judge evaluators need the request prompt: send prompt"}
+    {"evaluator": "relevance", "reason": "judge evaluators need the request prompt: send prompt"},
+    {"evaluator": "knowledge_retention", "reason": "needs conversation history"}
   ],
   "request_id": "<uuid>",
   "trace_id": null
@@ -449,8 +475,9 @@ skipped):
 Other skip reasons are `no judge model configured` and the
 `needs <inputs>, which the gateway cannot supply` reasons listed under
 [Judge evaluators in the gateway](llm-evaluators.md#judge-evaluators-in-the-gateway).
-A judge call that fails scores `0.0` with a reason starting `judge error:`; it
-is a violation, never a `500`. The contract's `prompt_field` is not used here.
+A judge call that fails scores `0.0` with a reason starting `judge error:` (or
+`judge parse error:`); it is a violation, never a `500`. The contract's
+`prompt_field` and `history_field` are not used here.
 
 #### `401` — missing or invalid key
 

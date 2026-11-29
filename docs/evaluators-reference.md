@@ -701,12 +701,24 @@ Measures the response time and returns 1.0 if it falls within the allowed range.
 
 ---
 
+## `prose_assertion`
+
+Evaluates a natural-language assertion string. Matches deterministic rules first
+(`contains`, `regex`, `word_count`, `json_schema_valid`), caching the compiled plan
+by content hash. When no deterministic rule matches (or `assertion_mode: judge_only`),
+falls back to an async LLM judge call (`evaluate(...)`) using the configured judge
+adapter, structured JSON verdicts, bounded retries, and `evaluator_judge` usage
+tracking. If no judge model is configured and the assertion requires an LLM, it is
+skipped with `no judge model configured`.
+
+---
+
 ## Tier 2 (LLM-as-Judge)
 
-Requires `EVA_JUDGE_MODEL` in env. Full reference: [llm-evaluators.md](llm-evaluators.md).
+Requires `EVA_JUDGE_MODEL` (or `judge.model` in `eva.yaml`). Full reference: [llm-evaluators.md](llm-evaluators.md).
 
 **General:** `relevance`, `hallucination`, `tone`, `task_completion`, `safety`, `bias`,
-`toxicity`, `summarization`, `prompt_alignment`, `goal_accuracy`, `geval`
+`toxicity`, `summarization`, `prompt_alignment`, `goal_accuracy`, `geval`, `criteria_judge`
 
 **RAG:** `faithfulness`, `answer_relevancy`, `contextual_relevancy`, `contextual_precision`,
 `contextual_recall`, `ragas`
@@ -714,8 +726,26 @@ Requires `EVA_JUDGE_MODEL` in env. Full reference: [llm-evaluators.md](llm-evalu
 **Tool-use / Agentic:** `tool_correctness`, `argument_correctness`, `tool_use`,
 `step_efficiency`, `plan_adherence`, `plan_quality`
 
-**Multi-turn:** `knowledge_retention`, `conversation_completeness`, `turn_relevancy`,
-`turn_faithfulness`, `role_adherence`
+**Multi-turn (built-in):** `knowledge_retention`, `conversation_completeness`,
+`turn_relevancy`, `turn_faithfulness`, `role_adherence` — registered in the built-in
+evaluator registry. `turn_relevancy` and `turn_faithfulness` score each assistant turn
+(`turn_index`); the other three score the completed conversation.
 
 **Image / Multimodal:** `text_to_image`, `image_editing`, `image_coherence`,
 `image_helpfulness`, `image_reference`
+
+### `criteria_judge`
+
+Batched multi-criterion LLM judge: grades a list of criteria in a single judge call
+and attaches per-criterion verdicts under `score.metadata["criteria"]`.
+
+| Property | Type | Required | Description |
+|---|---|---|---|
+| `criteria` | `list[object]` | **Yes** | Non-empty list of `{id, criterion, required?, min_score?}` items (unique `id`s; `required` defaults to `true`). |
+| `default_min_score` | `float` | No | Default per-criterion threshold in `[0.0, 1.0]`. Default `0.5`. |
+| `name` | `string` | No | Evaluator label reported in results. Default `criteria_judge`. |
+
+Any criterion omitted from the batched verdict is retried once individually. Criteria
+marked `"applicable": false` are excluded from the denominator; any failing applicable
+`required` criterion forces score `0.0`, otherwise score is `passed_applicable / applicable_count`.
+See [llm-evaluators.md](llm-evaluators.md#criteria_judge-batched-multi-criterion).
