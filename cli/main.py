@@ -286,7 +286,6 @@ def run(
         raise typer.Exit(2)
 
     import asyncio
-    import httpx
     from core.config import find_and_load_config
     from core.dataset import load_dataset
     from core.evaluators.errors import EvaluatorConfigError
@@ -381,25 +380,7 @@ def run(
         console.print(f"[red]Error:[/red] {escape(str(e))}")
         raise typer.Exit(2)
 
-    if ds.chat is not None:
-        from core.chat_targets import build_provider
-
-        chat_provider = build_provider(ds.chat)
-
-        async def call_agent(
-            input: str, target_url: str, tools: Any = None, tool_choice: Any = None
-        ) -> Any:
-            return await chat_provider.complete(
-                input, tools=tools, tool_choice=tool_choice
-            )
-    else:
-
-        async def call_agent(
-            input: str, target_url: str, tools: Any = None, tool_choice: Any = None
-        ) -> Any:
-            async with httpx.AsyncClient(timeout=30) as client:
-                resp = await client.post(target_url, json={"input": input})
-                return resp.text
+    call_agent = _build_call_agent(ds)
 
     if storage is None:
         storage = SqliteStorage()
@@ -445,6 +426,61 @@ def run(
     storage.save_run(eva_run)
 
     raise typer.Exit(0 if eva_run.passed else 1)
+
+
+def _build_call_agent(ds: Any):
+    """Build the dataset-mode target call closure for chat or HTTP URL targets."""
+    if ds.chat is not None:
+        from core.chat_targets import build_provider
+
+        chat_provider = build_provider(ds.chat)
+
+        async def call_agent(
+            input: str,
+            target_url: str,
+            tools: Any = None,
+            tool_choice: Any = None,
+            messages: list[dict[str, str]] | None = None,
+        ) -> Any:
+            if messages is not None:
+                return await chat_provider.complete_messages(
+                    messages, tools=tools, tool_choice=tool_choice
+                )
+            return await chat_provider.complete(
+                input, tools=tools, tool_choice=tool_choice
+            )
+
+        return call_agent
+
+    import httpx
+    from core.chat_targets import parse_url_target_response
+
+    async def call_agent(
+        input: str,
+        target_url: str,
+        tools: Any = None,
+        tool_choice: Any = None,
+        messages: list[dict[str, str]] | None = None,
+    ) -> Any:
+        if messages is not None:
+            latest_user_text = input or next(
+                (m["content"] for m in reversed(messages) if m.get("role") == "user"),
+                "",
+            )
+            payload: dict[str, Any] = {
+                "input": latest_user_text,
+                "messages": messages,
+            }
+            async with httpx.AsyncClient(timeout=30) as client:
+                resp = await client.post(target_url, json=payload)
+                return parse_url_target_response(
+                    resp.text, resp.headers.get("content-type")
+                )
+        async with httpx.AsyncClient(timeout=30) as client:
+            resp = await client.post(target_url, json={"input": input})
+            return resp.text
+
+    return call_agent
 
 
 def _print_selection(ds, sel, missing_only, category, dry_run, fmt) -> None:
