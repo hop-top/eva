@@ -154,7 +154,9 @@ def run(
     temperature: float | None = typer.Option(None, "--temperature", help="Chat target temperature"),
     top_p: float | None = typer.Option(None, "--top-p", help="Chat target top_p"),
     timeout_s: float | None = typer.Option(
-        None, "--timeout-s", help="Chat target request timeout (seconds)"
+        None,
+        "--timeout-s",
+        help="Target request timeout in seconds (default: 30 for HTTP URL targets, 120 for chat targets)",
     ),
     target_id: str | None = typer.Option(
         None, "--target-id",
@@ -354,10 +356,19 @@ def run(
         console.print("[red]Error:[/red] --target must start with http:// or https://")
         raise typer.Exit(1)
 
+    if timeout_s is not None:
+        import math
+
+        if not math.isfinite(timeout_s) or timeout_s <= 0:
+            console.print(
+                f"[red]Error:[/red] --timeout-s must be a positive finite number, got {timeout_s}"
+            )
+            raise typer.Exit(2)
+
     chat_flags = {
         "provider": provider, "base_url": base_url, "model": model,
         "api_key_env": api_key_env, "max_tokens": max_tokens,
-        "temperature": temperature, "top_p": top_p, "timeout_s": timeout_s,
+        "temperature": temperature, "top_p": top_p,
     }
     chat_flags = {k: v for k, v in chat_flags.items() if v is not None}
     if target and chat_flags:
@@ -421,7 +432,7 @@ def run(
         console.print(f"[red]Error:[/red] {escape(str(e))}")
         raise typer.Exit(2)
 
-    call_agent = _build_call_agent(ds)
+    call_agent = _build_call_agent(ds, timeout_s=timeout_s)
 
     if storage is None:
         storage = SqliteStorage()
@@ -469,12 +480,17 @@ def run(
     raise typer.Exit(0 if eva_run.passed else 1)
 
 
-def _build_call_agent(ds: Any):
+def _build_call_agent(ds: Any, timeout_s: float | None = None):
     """Build the dataset-mode target call closure for chat or HTTP URL targets."""
     if ds.chat is not None:
         from core.chat_targets import build_provider
 
-        chat_provider = build_provider(ds.chat)
+        chat_cfg = (
+            ds.chat.model_copy(update={"timeout_s": timeout_s})
+            if timeout_s is not None
+            else ds.chat
+        )
+        chat_provider = build_provider(chat_cfg)
 
         async def call_agent(
             input: str,
@@ -494,7 +510,9 @@ def _build_call_agent(ds: Any):
         return call_agent
 
     import httpx
-    from core.chat_targets import parse_url_target_response
+    from core.chat_targets import TargetError, parse_url_target_response
+
+    effective_timeout = 30.0 if timeout_s is None else timeout_s
 
     async def call_agent(
         input: str,
@@ -512,14 +530,20 @@ def _build_call_agent(ds: Any):
                 "input": latest_user_text,
                 "messages": messages,
             }
-            async with httpx.AsyncClient(timeout=30) as client:
-                resp = await client.post(target_url, json=payload)
-                return parse_url_target_response(
-                    resp.text, resp.headers.get("content-type")
-                )
-        async with httpx.AsyncClient(timeout=30) as client:
-            resp = await client.post(target_url, json={"input": input})
-            return resp.text
+            try:
+                async with httpx.AsyncClient(timeout=effective_timeout) as client:
+                    resp = await client.post(target_url, json=payload)
+            except httpx.HTTPError as e:
+                raise TargetError(f"{type(e).__name__}: {e}") from e
+            return parse_url_target_response(
+                resp.text, resp.headers.get("content-type")
+            )
+        try:
+            async with httpx.AsyncClient(timeout=effective_timeout) as client:
+                resp = await client.post(target_url, json={"input": input})
+        except httpx.HTTPError as e:
+            raise TargetError(f"{type(e).__name__}: {e}") from e
+        return resp.text
 
     return call_agent
 
