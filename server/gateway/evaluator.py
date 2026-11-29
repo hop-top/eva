@@ -50,6 +50,10 @@ async def evaluate_response(
             score: Score = await run_judge(
                 evaluator.evaluator, evaluator.prompt, response_text
             )
+        elif getattr(evaluator, "needs_llm", False) and callable(
+            getattr(evaluator, "evaluate", None)
+        ):
+            score = await run_judge(evaluator, "", response_text)
         else:
             score = evaluator.run(response_text)
         duration_ms = int((time.monotonic() - t0) * 1000)
