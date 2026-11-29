@@ -1,6 +1,21 @@
 # tests/unit/test_multi_turn_evaluators.py
+from pathlib import Path
+from unittest.mock import AsyncMock, MagicMock, patch
+
 import pytest
-from unittest.mock import AsyncMock, MagicMock
+
+from cli.run_contract import evaluate_contract
+from core.dataset import Dataset, EvaTestCase
+from core.evaluators import EVALUATOR_REGISTRY
+from core.evaluators.builtin import BUILTIN_EVALUATOR_FACTORIES
+from core.evaluators.errors import EvaluatorConfigError, JudgeAdapterRequired, build_evaluator
+from core.evaluators.judge_support import (
+    JUDGE_MULTI_TURN,
+    JUDGE_NEEDS,
+    JUDGE_PER_TURN,
+    case_missing_input_reason,
+    missing_input_reason,
+)
 from core.evaluators.llm_judge import (
     KnowledgeRetentionEvaluator,
     ConversationCompletenessEvaluator,
@@ -9,6 +24,8 @@ from core.evaluators.llm_judge import (
     RoleAdherenceEvaluator,
 )
 from core.models import Score
+from core.plugins import make_manager
+from core.runner import Runner
 
 
 def make_mock_llm(reply: str) -> AsyncMock:
@@ -202,3 +219,160 @@ async def test_role_adherence_custom_persona():
     assert score.value == pytest.approx(0.95)
     content = llm.complete.call_args[0][0][0]["content"]
     assert "'pirate'" in content
+
+
+# ---------------------------------------------------------------------------
+# Built-in registry, config validation, prompt context, and skip gating
+# ---------------------------------------------------------------------------
+
+MULTI_TURN_CLASSES = {
+    "knowledge_retention": KnowledgeRetentionEvaluator,
+    "conversation_completeness": ConversationCompletenessEvaluator,
+    "turn_relevancy": TurnRelevancyEvaluator,
+    "turn_faithfulness": TurnFaithfulnessEvaluator,
+    "role_adherence": RoleAdherenceEvaluator,
+}
+
+
+@pytest.mark.parametrize("name,cls", list(MULTI_TURN_CLASSES.items()))
+def test_multi_turn_registered_in_builtin_and_registry(name, cls):
+    assert name in BUILTIN_EVALUATOR_FACTORIES
+    assert EVALUATOR_REGISTRY.get(name) is cls
+
+    llm = make_mock_llm("1.0")
+    ev = BUILTIN_EVALUATOR_FACTORIES[name]({}, llm)
+    assert isinstance(ev, cls)
+
+    with pytest.raises(JudgeAdapterRequired):
+        BUILTIN_EVALUATOR_FACTORIES[name]({}, None)
+
+
+def test_role_adherence_persona_config_and_validation():
+    llm = make_mock_llm("1.0")
+    factory = BUILTIN_EVALUATOR_FACTORIES["role_adherence"]
+
+    default_ev = factory({}, llm)
+    assert isinstance(default_ev, RoleAdherenceEvaluator)
+    assert default_ev.persona == "assistant"
+
+    custom_ev = factory({"persona": "pirate"}, llm)
+    assert custom_ev.persona == "pirate"
+
+    for bad_persona in (123, None, ["pirate"], True):
+        with pytest.raises(EvaluatorConfigError, match="persona"):
+            factory({"persona": bad_persona}, llm)
+        with pytest.raises(EvaluatorConfigError, match="persona"):
+            build_evaluator("role_adherence", factory, {"persona": bad_persona}, None)
+
+
+@pytest.mark.asyncio
+async def test_turn_relevancy_includes_conversation_history_when_provided():
+    llm = make_mock_llm("0.9\nRelevant to prior context.")
+    ev = TurnRelevancyEvaluator(llm_adapter=llm)
+    score = await ev.evaluate(
+        prompt="And what about its capital?",
+        response="The capital of France is Paris.",
+        conversation_history=HISTORY,
+    )
+    assert score.value == pytest.approx(0.9)
+    content = llm.complete.call_args[0][0][0]["content"]
+    assert "Conversation history:" in content
+    assert "My name is Alice and I live in Paris." in content
+
+
+@pytest.mark.asyncio
+async def test_turn_faithfulness_runs_without_retrieval_context():
+    llm = make_mock_llm('{"reasoning": "grounded in history", "applicable": true, "score": 0.91}')
+    ev = TurnFaithfulnessEvaluator(llm_adapter=llm)
+    score = await ev.evaluate(
+        prompt="When was it built?",
+        response="It was built in 1889.",
+        conversation_history=FAITH_HISTORY,
+    )
+    assert score.value == pytest.approx(0.91)
+    content = llm.complete.call_args[0][0][0]["content"]
+    assert "built in 1889" in content
+    assert "Retrieval context:" not in content
+
+    score_none = await ev.evaluate(
+        prompt="When was it built?",
+        response="It was built in 1889.",
+        conversation_history=FAITH_HISTORY,
+        retrieval_context=None,
+    )
+    assert score_none.value == pytest.approx(0.91)
+    content_none = llm.complete.call_args[0][0][0]["content"]
+    assert "Retrieval context:" not in content_none
+
+
+def test_judge_multi_turn_constants_and_needs():
+    assert JUDGE_MULTI_TURN == frozenset(MULTI_TURN_CLASSES)
+    assert JUDGE_PER_TURN == frozenset({"turn_relevancy", "turn_faithfulness"})
+    assert JUDGE_PER_TURN < JUDGE_MULTI_TURN
+    for name in MULTI_TURN_CLASSES:
+        assert JUDGE_NEEDS[name] == ("conversation history", None)
+        reason = missing_input_reason(name, {}, "the gateway")
+        assert reason is not None and "needs conversation history" in reason
+
+
+@pytest.mark.parametrize("name", list(MULTI_TURN_CLASSES))
+def test_case_missing_input_reason_gates_on_conversation_history(name):
+    assert case_missing_input_reason(name, {}, {}) == "needs conversation history"
+    assert (
+        case_missing_input_reason(name, {}, {"conversation_history": []})
+        == "needs conversation history"
+    )
+    assert (
+        case_missing_input_reason(name, {}, {"conversation_history": None})
+        == "needs conversation history"
+    )
+    assert (
+        case_missing_input_reason(name, {}, {"conversation_history": HISTORY})
+        is None
+    )
+
+
+@pytest.mark.parametrize("name", list(MULTI_TURN_CLASSES))
+def test_evaluate_contract_skips_multi_turn_judges_with_zero_llm_calls(tmp_path: Path, name: str):
+    contract = tmp_path / f"{name}.yaml"
+    contract.write_text(
+        f"name: c-{name}\nprovider: noop\nevaluators:\n  - name: {name}\n"
+    )
+    llm = make_mock_llm("1.0")
+    with patch("litellm.acompletion", new_callable=AsyncMock) as acompletion:
+        report = evaluate_contract(
+            contract,
+            "Sample response",
+            llm_adapter=llm,
+            prompt="Sample prompt",
+        )
+    llm.complete.assert_not_awaited()
+    acompletion.assert_not_awaited()
+    assert report.outcomes == []
+    assert len(report.skipped_judge) == 1
+    assert report.skipped_judge[0].startswith(f"{name}: ")
+    assert "needs conversation history" in report.skipped_judge[0]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("name", list(MULTI_TURN_CLASSES))
+async def test_single_turn_runner_execute_skips_multi_turn_judges(name: str):
+    llm = make_mock_llm("1.0")
+
+    async def fake_agent(prompt: str, target: str) -> str:
+        return "Hello from agent"
+
+    ds = Dataset(
+        name="single-turn-ds",
+        target="http://fake/agent",
+        evaluators=[{"name": name, "mode": "threshold", "min_score": 0.5}],
+        tests=[EvaTestCase(id="t1", input="Hi there")],
+    )
+    runner = Runner(pm=make_manager(), call_agent=fake_agent, llm_adapter=llm)
+    run = await runner.execute(ds)
+
+    llm.complete.assert_not_awaited()
+    assert run.results == []
+    assert any(
+        f"t1 ({name}): needs conversation history" == entry for entry in run.skipped
+    )

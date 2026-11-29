@@ -21,6 +21,17 @@ JUDGE_PROMPT_ONLY = frozenset({
     "content:bias", "content:toxicity", "content:summarization",
     "content:prompt_alignment",
 })
+JUDGE_MULTI_TURN = frozenset({
+    "knowledge_retention",
+    "conversation_completeness",
+    "turn_relevancy",
+    "turn_faithfulness",
+    "role_adherence",
+})
+JUDGE_PER_TURN = frozenset({
+    "turn_relevancy",
+    "turn_faithfulness",
+})
 # name -> (needed input, config key that supplies it, if any)
 JUDGE_NEEDS: dict[str, tuple[str, str | None]] = {
     "tool_correctness": ("tool events", None),
@@ -33,6 +44,11 @@ JUDGE_NEEDS: dict[str, tuple[str, str | None]] = {
     "rag:contextual_recall": ("retrieval context", None),
     "ragas": ("retrieval context", None),
     "content:goal_accuracy": ("expected output", "expected_output"),
+    "knowledge_retention": ("conversation history", None),
+    "conversation_completeness": ("conversation history", None),
+    "turn_relevancy": ("conversation history", None),
+    "turn_faithfulness": ("conversation history", None),
+    "role_adherence": ("conversation history", None),
 }
 
 NO_JUDGE_REASON = "no judge model configured"
@@ -42,6 +58,7 @@ _NEED_CONTEXT_KEY: dict[str, str] = {
     "planned steps": "planned_steps",
     "retrieval context": "retrieval_context",
     "expected output": "expected_output",
+    "conversation history": "conversation_history",
 }
 
 _EXTRA_CASE_NEEDS: dict[str, tuple[tuple[str, str, str | None], ...]] = {
