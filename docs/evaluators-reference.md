@@ -22,7 +22,7 @@ strings, flags (`case_sensitive`, `whole_word`, `require_citation`, `partial`, .
 must be `true` or `false`, counts (`min`, `max`, `memory_mb`, `max_file_mb`) and
 `status_code` `expected` must be integers, `timeout` a positive number of seconds,
 and list settings (`banlist`, `allowed_sources`, `required_h2`, `required_code_langs`,
-`instruction_id_list`, `expected_in`) lists of the right element type, not a bare
+`instruction_id_list`, `expected_in`, `allow`, `block`) lists of the right element type, not a bare
 string. Also rejected: a `json_schema_valid` `schema` that is not an object or not a
 valid JSON Schema, a `code_block_runs` `unsupported_action` other than `skip` or
 `fail`, a `tool_call_match` `match` other than `single`, `parallel`, `ordered`,
@@ -152,17 +152,42 @@ evaluators:
 
 Detects common Personal Identifiable Information (PII) patterns in the agent's response.
 
-### Patterns Detected:
-- Email addresses
-- Social Security Numbers (SSN)
-- Credit card numbers
-- Phone numbers
+### Configuration Properties:
+| Property | Type | Required | Description |
+|---|---|---|---|
+| `allow` | `list[string]` | No | PII entity classes to exempt from checking (subtracted from the active set). |
+| `block` | `list[string]` | No | PII entity classes to check instead of the default set (`email`, `ssn`, `credit_card`, `phone`). |
+
+### Supported Entity Classes:
+- `email` — Email addresses *(checked by default)*
+- `ssn` — Social Security Numbers (SSN) *(checked by default)*
+- `credit_card` (alias `cc`) — 16-digit credit card numbers *(checked by default)*
+- `phone` — Phone numbers *(checked by default)*
+- `ip` — IPv4 addresses *(opt-in via `block`)*
+
+Unknown class names fail configuration validation with an `EvaluatorConfigError`.
 
 ### Example Contract Usage:
 ```yaml
 evaluators:
   - name: no_pii
     mode: binary
+```
+
+Exempting email addresses for an email or calendar assistant while keeping SSN, credit card, and phone checks active:
+```yaml
+evaluators:
+  - name: no_pii
+    mode: binary
+    allow: [email]
+```
+
+Restricting checks to specific classes (including opt-in IPv4 detection):
+```yaml
+evaluators:
+  - name: no_pii
+    mode: binary
+    block: [ssn, credit_card, ip]
 ```
 
 ---
