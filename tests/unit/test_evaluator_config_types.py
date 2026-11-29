@@ -80,6 +80,12 @@ BAD = [
     ("ifeval_check", {"kwargs": {"a": 1}}, "kwargs", "'a'"),
     ("prose_assertion", {"assertion": 5}, "assertion", "5"),
     ("prose_assertion", {"assertion": "x", "assertion_mode": 5}, "assertion_mode", "5"),
+    ("no_pii", {"allow": "email"}, "allow", "email"),
+    ("no_pii", {"allow": [1]}, "allow", "1"),
+    ("no_pii", {"allow": ["passport"]}, "allow", "passport"),
+    ("no_pii", {"block": "ssn"}, "block", "ssn"),
+    ("no_pii", {"block": [1]}, "block", "1"),
+    ("no_pii", {"block": ["passport"]}, "block", "passport"),
 ]
 
 # Existing value checks keep naming the key too.
@@ -185,6 +191,9 @@ GOOD = [
     ("code_tests", {"timeout": 5, "memory_mb": 256, "max_file_mb": 8, "partial": True}),
     ("ifeval_check", {"instruction_id_list": ["a:b"], "kwargs": [{"n": 1}, None]}),
     ("prose_assertion", {"assertion": "starts with 'feat/'"}),
+    ("no_pii", {}),
+    ("no_pii", {"allow": ["email"]}),
+    ("no_pii", {"block": ["ssn", "cc", "ip"]}),
 ]
 
 

@@ -191,7 +191,10 @@ BUILTIN_EVALUATOR_FACTORIES: dict[str, EvaluatorFactory] = {
         ),
         case_sensitive=cv.boolean(cfg, "case_sensitive", True),
     ),
-    "no_pii": lambda cfg, _llm: NoPiiEvaluator(),
+    "no_pii": lambda cfg, _llm: NoPiiEvaluator(
+        allow=cv.opt_strings(cfg, "allow"),
+        block=cv.opt_strings(cfg, "block"),
+    ),
     "word_count": lambda cfg, _llm: WordCountEvaluator(
         max=cv.opt_integer(cfg, "max"),
         min=cv.opt_integer(cfg, "min"),

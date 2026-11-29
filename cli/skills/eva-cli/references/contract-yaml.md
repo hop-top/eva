@@ -31,7 +31,7 @@ retry_policy:
 
 ## Evaluators
 
-- Text and structure: `contains` (`substring`), `regex` (`pattern`), `last_paragraph_regex`, `equals` (`expected`), `exact_match`, `final_answer`, `json_schema_valid` (`schema`), `json_path`, `word_count` (`min`, `max`), `sentence_paragraph_count`, `markdown_structure`, `forbidden_phrases` (`banlist`), `citation`, `no_pii`, `refusal`, `language`, `mood`.
+- Text and structure: `contains` (`substring`), `regex` (`pattern`), `last_paragraph_regex`, `equals` (`expected`), `exact_match`, `final_answer`, `json_schema_valid` (`schema`), `json_path`, `word_count` (`min`, `max`), `sentence_paragraph_count`, `markdown_structure`, `forbidden_phrases` (`banlist`), `citation`, `no_pii` (`allow`, `block`), `refusal`, `language`, `mood`.
 - `key_facts`: required facts (each a string or a list of accepted variants) and forbidden strings per case under `metadata.key_facts`, or `required`/`forbidden` in the contract. Score is found/total; `threshold` sets the pass bar.
 - `status_code` (alias `exit_code`; `expected`): a recorded command's exit status.
 - Code: `code_tests` runs extracted code in an isolated subprocess against `tests` (asserts) or `stdio` pairs; `require_isolation: true` scores 0 where no OS-level sandbox exists.
