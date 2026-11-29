@@ -91,11 +91,15 @@ def case_missing_input_reason(
     return None
 
 
-def missing_input_reason(name: str, cfg: dict, runner: str) -> str | None:
+def missing_input_reason(
+    name: str, cfg: dict, runner: str, *, has_history: bool = False
+) -> str | None:
     """Reason `name` cannot run from (prompt, response) alone, else None.
 
     ``runner`` names who is running it ("a contract run", "the gateway").
     """
+    if has_history and name in JUDGE_MULTI_TURN:
+        return None
     need = JUDGE_NEEDS.get(name)
     if need is None or (need[1] and cfg.get(need[1])):
         return None
@@ -112,6 +116,8 @@ def judge_skip_reason(
     factory_error: ValueError,
     llm_adapter: Any | None,
     runner: str,
+    *,
+    has_history: bool = False,
 ) -> str | None:
     """Why a judge evaluator cannot run, before any prompt check; None if it can.
 
@@ -123,7 +129,7 @@ def judge_skip_reason(
     if name not in JUDGE_PROMPT_ONLY and name not in JUDGE_NEEDS:
         # Unclassified: never guess inputs for it.
         return str(factory_error)
-    return missing_input_reason(name, cfg, runner)
+    return missing_input_reason(name, cfg, runner, has_history=has_history)
 
 
 def build_judge(factory: Any, cfg: dict, llm_adapter: Any) -> tuple[Any | None, str | None]:

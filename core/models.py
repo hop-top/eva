@@ -65,6 +65,8 @@ class Contract(BaseModel):
     retry_policy: RetryPolicy = RetryPolicy()
     # Top-level request-body key holding the prompt for LLM-judge evaluators.
     prompt_field: str | None = None
+    # Top-level request-body key holding conversation messages for multi-turn judges.
+    history_field: str | None = None
 
 
 class Result(BaseModel):
