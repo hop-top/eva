@@ -62,18 +62,69 @@ Recorded under `skipped_judge` instead (JSON) / `skipped: <name> (<reason>)` (te
   `plan_adherence` (planned steps), `rag:contextual_relevancy`,
   `rag:contextual_precision`, `rag:contextual_recall`, `ragas` (retrieval context),
   `content:goal_accuracy` (expected output, unless the contract sets
-  `expected_output`). Use dataset mode for these.
+  `expected_output`), and the multi-turn evaluators (`knowledge_retention`,
+  `conversation_completeness`, `turn_relevancy`, `turn_faithfulness`,
+  `role_adherence` — conversation history). Use dataset mode or the gateway for these.
 
-A judge call that fails (endpoint unreachable, timeout) is reported as that
-evaluator failing with score `0.0` and reason `judge error: ...`; the command still
-completes. Judge output whose first line is not a number is scored `0.5` with the
-raw output as reason, as in dataset mode.
+A judge call is retried up to 2 times (`max_retries=2`, 3 attempts total) on
+transport/endpoint errors or unparseable output. If all attempts fail, the
+evaluator fails with score `0.0` and reason `judge error: ...` (or
+`judge parse error: ...`); the command still completes. Contract mode JSON output
+includes `judge_tokens` and `judge_cost_usd` summarizing judge usage across the
+run.
+
+### Verdict Format, N/A Handling, and Retries
+
+All Tier 2 evaluators prompt the judge for a structured JSON object:
+
+```json
+{"reasoning": "<brief explanation>", "applicable": true, "score": 0.9}
+```
+
+- **Fenced or embedded JSON** (for example inside `` ```json ... ``` ``) is extracted
+  automatically. Plain first-line floats (`0.9\nreason`) are also parsed as a fallback.
+- **Parse failures** do not fall back to `0.5`: `parse_verdict` returns
+  `Score(value=0.0, reason="judge parse error: ...", metadata={"parse_error": True})`.
+  The judge runner retries both exceptions and `parse_error` verdicts up to
+  `max_retries=2` (3 attempts total).
+- **Not applicable (`"applicable": false`)**: returns `Score(value=1.0, metadata={"applicable": False})`.
+  An N/A verdict always passes regardless of `mode` or `min_score` and is excluded
+  from pass/fail denominators:
+  - **Contract mode**: shown as `[N/A]` and omitted from `passed/total` (`1/1 evaluators (1 N/A)`).
+  - **Dataset mode**: omitted from case pass/fail; if every evaluator on a case returns
+    N/A, the case has `scored: false`, is excluded from category denominators, and is
+    noted in `skipped` as `<test_id>: all evaluators N/A`.
+  - **Composite judges** (`ragas`, `criteria_judge`): N/A components are excluded from
+    the denominator; if all components are N/A, the composite itself returns
+    `applicable: false`.
+
+### Per-Case Missing-Input Skip Gating (Dataset Mode)
+
+In dataset mode, judge evaluators that require extra inputs (`tool_events`,
+`planned_steps`, `retrieval_context`, `expected_output`, or `conversation_history`)
+are checked per case before calling the judge model. When a case does not supply a
+required input (and no fallback is set in evaluator config), that evaluator is skipped
+for that case with `<test_id> (<evaluator>): needs <input>` rather than sending empty
+context to the judge.
+
+### Usage Tracking (`evaluator_judge` and `user_simulator`)
+
+Every judge completion is captured via `UsageCollector` and stored as a `UsageRecord`
+with `scope="evaluator_judge"` (separate from `scope="agent"` for target calls and
+`scope="user_simulator"` for goal-driven multi-turn runs).
+
+- **Dataset runs** persist `evaluator_judge` (and `user_simulator`) records to SQLite;
+  `eva usage report` separates them in its **Breakdown by Scope** table.
+- **Contract runs** aggregate judge token count and estimated cost into `judge_tokens`
+  and `judge_cost_usd` in `--format json` output.
+- **Gateway `/v1/proxy` and `/v1/contract/invoke`** persist `evaluator_judge` usage
+  records alongside each recorded invocation (when storage is enabled).
 
 ### Judge evaluators in the gateway
 
 `POST /v1/contract/invoke` and `POST /v1/proxy` run judge evaluators too.
 `POST /v1/contract/evaluate` does as well, taking the prompt from its `prompt`
-request field.
+request field (or inferring it from the last `user` turn in `messages`).
 
 **Configuration.** One judge per gateway process, built at start from the same
 settings as dataset and contract mode (`EVA_JUDGE_MODEL` / `EVA_JUDGE_BASE_URL`
@@ -82,10 +133,12 @@ per-request or per-tenant judge. A bad judge configuration (for example
 `api_key_env` naming an unset variable) stops `eva serve` at start, see
 [serve-reference](serve-reference.md#judge-configuration).
 
-**Prompt.** The contract names the request-body field that holds the prompt:
-`prompt_field: question` (see [contract reference](contract-yaml-reference.md#judge-prompt-prompt_field)).
-On `/v1/proxy` the same key is the optional `prompt_field` request field. Judge
-evaluators score that field's string value against the agent's response.
+**Prompt and conversation history.** The contract names the request-body field
+that holds the prompt (`prompt_field: question`) and, for multi-turn judges, the
+field that holds message history (`history_field: messages`); see
+[contract reference](contract-yaml-reference.md#judge-prompt-prompt_field). On
+`/v1/proxy` the same keys are optional request fields; `/v1/contract/evaluate`
+accepts `prompt`, `messages`, and `persona` directly.
 
 **Skips.** A judge evaluator that cannot run is skipped, never a `500`; the
 request proceeds on the remaining evaluators. First matching reason wins:
@@ -97,17 +150,23 @@ request proceeds on the remaining evaluators. First matching reason wins:
    `rag:contextual_precision`, `rag:contextual_recall`, `ragas` (retrieval
    context), `content:goal_accuracy` (expected output, unless the evaluator
    config sets `expected_output`);
-3. `judge evaluators need the request prompt: set prompt_field`;
-4. the request body lacks the `prompt_field` key, or its value is not a string.
+3. for multi-turn judges (`knowledge_retention`, `conversation_completeness`,
+   `turn_relevancy`, `turn_faithfulness`, `role_adherence`): missing or invalid
+   `messages` / `history_field` (`needs conversation history`,
+   `needs conversation history: set history_field`, missing field, non-list, empty,
+   or invalid turn item);
+4. `judge evaluators need the request prompt: set prompt_field` (or `send prompt`
+   on `/v1/contract/evaluate`);
+5. the request body lacks the `prompt_field` key, or its value is not a string.
 
 Skips are listed in the response as `skipped: [{"evaluator", "reason"}]`, on `200`
 and `422` bodies (see [gateway API](gateway-api.md#skipped-evaluators)). A skipped
 evaluator does not count toward the verdict.
 
-**Failures.** A judge call that fails (endpoint unreachable, timeout, HTTP error)
-is that evaluator failing with score `0.0` and reason `judge error: <Type>: <first
-line>`; with `mode: warn` it does not block. The gateway does not answer `500`.
-Unparseable judge output keeps the dataset-mode behaviour (score `0.5`).
+**Failures.** Each judge call retries up to 2 times (`max_retries=2`) on transport
+errors or parse failures. If all attempts fail, that evaluator fails with score
+`0.0` and reason `judge error: <Type>: <first line>` (or `judge parse error: ...`);
+with `mode: warn` it does not block. The gateway does not answer `500`.
 
 **Cost and latency.** Each judge evaluator is one model call per attempt, and
 each retry attempt re-evaluates against that attempt's response. With
@@ -279,6 +338,42 @@ evaluators:
     mode: threshold
     min_score: 0.8
 ```
+
+---
+
+### `criteria_judge` (Batched Multi-Criterion)
+
+Evaluates multiple criteria in a single LLM judge call and returns an aggregate
+score plus per-criterion results in `score.metadata["criteria"]`.
+
+```yaml
+evaluators:
+  - name: criteria_judge
+    mode: threshold
+    min_score: 0.75
+    default_min_score: 0.5
+    criteria:
+      - id: accuracy
+        criterion: "States the correct refund window."
+        required: true
+      - id: polite
+        criterion: "Uses a polite, empathetic tone."
+        required: false
+      - id: concise
+        criterion: "Fits in three sentences or fewer."
+        required: false
+        min_score: 0.7
+```
+
+- **Properties**:
+  - `criteria` (required): non-empty list of `{id, criterion, required?, min_score?}` objects (unique `id`s; `required` defaults to `true`; `min_score` defaults to `default_min_score`).
+  - `default_min_score` (optional, default `0.5`): threshold in `[0.0, 1.0]` used by criteria without their own `min_score`.
+- **Scoring & fallback**:
+  - The judge returns `{"verdicts": [{"id", "reasoning", "applicable", "score"}]}`.
+  - Any criterion omitted from the batched response is retried once individually; if still missing or unparseable it fails with `0.0` (`missing verdict from judge`).
+  - Criteria with `"applicable": false` are excluded from the denominator. If every criterion is N/A, `criteria_judge` itself returns `Score(value=1.0, metadata={"applicable": False})`.
+  - If any applicable **required** criterion fails, the overall score is `0.0` (`failed required criteria: ...`). Otherwise the score is `passed_applicable / applicable_count`.
+  - Optional context (`retrieval_context`, `expected_output`, `conversation_history`) is forwarded into the judge prompt when present. Works in dataset mode, contract mode, and the gateway.
 
 ---
 
@@ -456,8 +551,18 @@ evaluators:
 
 ## Multi-Turn / Conversation Evaluators
 
-These evaluators operate on `ConversationTestCase` datasets and read `conversation_history`
-from the run context.
+All five multi-turn evaluators are registered in Eva's built-in evaluator registry
+(`BUILTIN_EVALUATOR_FACTORIES`). They run natively in:
+
+- **Dataset mode** on `ConversationDataset` YAML/JSONL files (auto-detected when
+  `conversation: true` or any test defines `turns` or `goal`). `turn_relevancy`
+  and `turn_faithfulness` run **per assistant turn** (recording `turn_index`);
+  `knowledge_retention`, `conversation_completeness`, and `role_adherence` run
+  once on the completed conversation transcript.
+- **Gateway endpoints** (`/v1/contract/evaluate` with `messages`, and
+  `/v1/contract/invoke` or `/v1/proxy` with `history_field`).
+
+When `conversation_history` is missing, they are skipped with `needs conversation history`.
 
 ### `knowledge_retention`
 
@@ -488,6 +593,7 @@ evaluators:
 ### `turn_relevancy`
 
 Per-turn relevance — does each response directly address the latest user message in context?
+Evaluated on every assistant turn in conversation datasets (`turn_index` recorded).
 
 ```yaml
 evaluators:
@@ -500,7 +606,8 @@ evaluators:
 
 ### `turn_faithfulness`
 
-Factual grounding across the full conversation history and any retrieval context.
+Factual grounding across the conversation history and any retrieval context.
+Evaluated on every assistant turn in conversation datasets (`turn_index` recorded).
 
 ```yaml
 evaluators:
@@ -514,14 +621,15 @@ evaluators:
 ### `role_adherence`
 
 Rates how consistently the agent maintained the required persona throughout the conversation.
-Default persona: `assistant`. Configure via evaluator constructor or plugin init.
+Default persona: `assistant`. Set `persona` on the evaluator config, override per
+`ConversationTestCase` via `persona:`, or pass `persona` on gateway requests.
 
 ```yaml
 evaluators:
   - name: role_adherence
     mode: threshold
     min_score: 0.85
-    # configure persona via plugin init
+    persona: "concise billing specialist"
 ```
 
 ---
@@ -603,9 +711,13 @@ evaluators:
 
 | Field | Evaluators that use it | Type |
 |---|---|---|
-| `retrieval_context` | `faithfulness`, `contextual_*`, `ragas`, `turn_faithfulness` | `string` |
+| `retrieval_context` | `faithfulness`, `contextual_*`, `ragas`, `turn_faithfulness`, `criteria_judge` | `string` |
 | `planned_steps` | `step_efficiency`, `plan_adherence`, `plan_quality` | `list[string]` |
-| `expected_output` | `goal_accuracy`, `contextual_recall` | `string` |
+| `expected_output` | `goal_accuracy`, `contextual_recall`, `criteria_judge` | `string` |
+| `expected_tools` | `tool_correctness` | `list[string]` |
+| `expected_args` | `argument_correctness` | `dict[string, dict]` |
+| `turns` | multi-turn evaluators (scripted replay or seed history) | `list[{role, content}]` |
+| `goal`, `persona`, `max_turns` | goal-driven user simulator and `role_adherence` | `string`, `string`, `int` |
 | `image_url` | all image evaluators | `string` (URL) |
 | `original_image_url` | `image_editing` | `string` (URL) |
 

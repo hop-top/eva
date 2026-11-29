@@ -30,21 +30,128 @@ tests:
 
 ### Root fields
 
-| Field        | Type     | Required | Default | Description                          |
-|--------------|----------|----------|---------|--------------------------------------|
-| `name`       | `string` | Yes      | —       | Suite name; used in result storage.  |
-| `target`     | `string` | Yes      | —       | Agent endpoint URL.                  |
-| `evaluators` | `list`   | No       | `[]`    | Evaluator refs applied to each test. |
-| `tests`      | `list`   | No       | `[]`    | List of `EvaTestCase` objects.       |
+| Field        | Type                | Required | Default | Description                                                                                 |
+|--------------|---------------------|----------|---------|---------------------------------------------------------------------------------------------|
+| `name`       | `string`            | Yes      | —       | Suite name; used in result storage.                                                         |
+| `target`     | `string` \| `object` | Yes     | —       | Agent endpoint URL, or a `ChatTarget` mapping (`provider`, `model`, `base_url`, ...).       |
+| `evaluators` | `list`              | No       | `[]`    | Evaluator refs applied to each test.                                                        |
+| `tests`      | `list`              | No       | `[]`    | List of `EvaTestCase` (or `ConversationTestCase`) objects.                                  |
+| `conversation` | `boolean`         | No       | `false` | Forces loading as a `ConversationDataset` (also auto-detected when any test sets `turns` or `goal`). |
+| `append_only` | `boolean`          | No       | `false` | Enables append-only ledger integrity checks and `supersedes` handling.                      |
+| `target_id`  | `string`            | No       | `null`  | Explicit target identity for stored per-case results (default: `provider:model` or URL).    |
 
-### `tests[*]` fields
+### `tests[*]` fields (`EvaTestCase`)
 
-| Field             | Type     | Required | Default | Description                      |
-|-------------------|----------|----------|---------|----------------------------------|
-| `id`              | `string` | Yes      | —       | Unique test identifier.          |
-| `input`           | `string` | Yes      | —       | Prompt/request sent to agent.    |
-| `expected_output` | `string` | No       | `null`  | Used by `contains` evaluator.    |
-| `metadata`        | `object` | No       | `{}`    | Arbitrary key-value annotations. |
+| Field               | Type                  | Required | Default | Description                                                                  |
+|---------------------|-----------------------|----------|---------|------------------------------------------------------------------------------|
+| `id`                | `string`              | Yes      | —       | Unique test identifier.                                                      |
+| `input`             | `string`              | Yes      | —       | Prompt/request sent to agent.                                                |
+| `expected_output`   | `string`              | No       | `null`  | Ground-truth answer (`exact_match`, `final_answer`, `goal_accuracy`, `contextual_recall`). |
+| `retrieval_context` | `string`              | No       | `null`  | Retrieved text passed to RAG / `criteria_judge` evaluators.                  |
+| `planned_steps`     | `list[string]`        | No       | `null`  | Expected step sequence for `plan_adherence` / `step_efficiency`.             |
+| `expected_tools`    | `list[string]`        | No       | `null`  | Expected tool names passed to `tool_correctness`.                            |
+| `expected_args`     | `dict[string, dict]`  | No       | `null`  | Mapping of tool name to expected argument dict passed to `argument_correctness`. |
+| `tools`             | `list[object]`        | No       | `null`  | OpenAI-format tool definitions offered to a chat target for this case.       |
+| `tool_choice`       | `string` \| `object`  | No       | `null`  | Tool-choice policy (`auto`, `none`, `required`, or named tool); requires `tools`. |
+| `tests`             | `string` \| `list[str]` | No     | `null`  | Unit-test code for `code_tests`.                                             |
+| `stdio`             | `list[object]`        | No       | `null`  | `{stdin, expected_stdout}` pairs for `code_tests`.                           |
+| `supersedes`        | `string`              | No       | `null`  | Earlier case id replaced by this case in an `append_only` dataset.           |
+| `metadata`          | `object`              | No       | `{}`    | Arbitrary key-value annotations (`category`, `added`, `key_facts`, ...).     |
+
+### Multi-turn datasets (`ConversationDataset` / `ConversationTestCase`)
+
+A dataset is loaded as a `ConversationDataset` when `conversation: true` is set or
+any test case defines `turns` or `goal`. It shares the same root fields as `Dataset`
+(`name`, `target` URL or `ChatTarget` mapping, `evaluators`, `append_only`, `target_id`).
+
+```yaml
+name: support_conversations
+target:
+  provider: openai
+  base_url: http://localhost:12000/v1
+  model: my-agent
+evaluators:
+  - name: turn_relevancy
+    mode: threshold
+    min_score: 0.7
+  - name: knowledge_retention
+    mode: threshold
+    min_score: 0.8
+  - name: role_adherence
+    mode: threshold
+    min_score: 0.8
+tests:
+  - id: scripted-01
+    persona: concise billing assistant
+    expected_tools: [lookup_order]
+    turns:
+      - role: user
+        content: "My name is Alice. Check order #42."
+      - role: user
+        content: "What was my name again?"
+  - id: goal-01
+    persona: impatient customer
+    goal: "Reset my account password"
+    max_turns: 6
+```
+
+#### `tests[*]` fields (`ConversationTestCase`)
+
+| Field               | Type                 | Required | Default | Description                                                                          |
+|---------------------|----------------------|----------|---------|--------------------------------------------------------------------------------------|
+| `id`                | `string`             | Yes      | —       | Unique conversation case identifier.                                                 |
+| `turns`             | `list[{role, content}]` | No    | `[]`    | Ordered `system` \| `user` \| `assistant` messages. Replayed in scripted mode, or seeded verbatim before the simulator when `goal` is set. |
+| `goal`              | `string`             | No       | `null`  | Enables goal-driven user simulation (requires a configured judge/simulator model).   |
+| `persona`           | `string`             | No       | `null`  | User persona for goal-driven simulation and/or agent persona override for `role_adherence`. |
+| `max_turns`         | `integer`            | No       | `8`     | Max simulated user turns (`>= 1`) when `goal` is set; loop stops early on `DONE`.    |
+| `expected_output`   | `string`             | No       | `null`  | Expected final response for conversation-level evaluators.                           |
+| `retrieval_context` | `string`             | No       | `null`  | Retrieved context (may also be updated per turn by URL target JSON responses).       |
+| `tools`             | `list[object]`       | No       | `null`  | OpenAI-format tool definitions forwarded to chat targets on every turn.              |
+| `tool_choice`       | `string` \| `object` | No       | `null`  | Tool-choice policy; requires `tools`.                                                |
+| `expected_tools`    | `list[string]`       | No       | `null`  | Expected tool names passed to `tool_correctness`.                                    |
+| `expected_args`     | `dict[string, dict]` | No       | `null`  | Expected tool arguments passed to `argument_correctness`.                            |
+| `supersedes`        | `string`             | No       | `null`  | Earlier case id replaced in an `append_only` dataset.                                |
+| `metadata`          | `object`             | No       | `{}`    | Arbitrary key-value annotations (`category`, `added`, ...).                          |
+
+#### `ChatTarget` mapping fields
+
+When `target:` is a mapping instead of a URL:
+
+| Field         | Type     | Required | Default | Description                                                   |
+|---------------|----------|----------|---------|---------------------------------------------------------------|
+| `provider`    | `string` | Yes      | —       | `openai` or `anthropic` (or a registered custom provider).    |
+| `model`       | `string` | Yes      | —       | Model identifier sent to the provider.                        |
+| `base_url`    | `string` | No       | provider default | API base URL (e.g. `http://localhost:12000/v1`).     |
+| `api_key_env` | `string` | No       | `null`  | Env var **name** holding the API key (never the key itself).  |
+| `max_tokens`  | `int`    | No       | `null`  | Max output tokens.                                            |
+| `temperature` | `float`  | No       | `null`  | Sampling temperature.                                         |
+| `top_p`       | `float`  | No       | `null`  | Nucleus sampling `top_p`.                                     |
+| `timeout_s`   | `float`  | No       | `120.0` | Per-request HTTP timeout in seconds.                          |
+| `system`      | `string` | No       | `null`  | Optional system prompt prepended to requests.                 |
+| `id`          | `string` | No       | `null`  | Explicit target id override for per-case result storage.      |
+
+#### URL target JSON response format (multi-turn)
+
+In multi-turn runs against an HTTP URL target, Eva sends
+`POST <target>` with `{"input": "<latest user message>", "messages": [{"role", "content"}, ...]}`.
+If the target responds with a JSON object containing a string `"output"` field, Eva
+extracts structured fields into a `ChatResult` (otherwise the raw response text is used as-is):
+
+```json
+{
+  "output": "Order #42 is shipped.",
+  "tool_calls": [
+    {"name": "lookup_order", "args": {"order_id": "42"}}
+  ],
+  "retrieval_context": "Order #42 status: shipped",
+  "model": "my-agent",
+  "usage": {"prompt_tokens": 18, "completion_tokens": 9, "total_tokens": 27}
+}
+```
+
+- `tool_calls` entries accept either `{"name", "args" | "arguments"}` or OpenAI-style `{"type": "function", "function": {"name", "arguments"}}`, and are recorded in the invocation's tool-call log with `turn_index`.
+- `retrieval_context` updates the turn's retrieval context for `turn_faithfulness` and RAG evaluators.
+- `model` and `usage` (`prompt_tokens`/`completion_tokens`/`total_tokens` or `input_tokens`/`output_tokens`) are persisted as `scope="agent"` usage records.
 
 ### `evaluators[*]` fields (dataset-level)
 
@@ -195,6 +302,8 @@ schema version, separate from the Eva release version:
 |----------------|--------|
 | `1.0.0` | Run rows without `skipped` |
 | `1.1.0` | Adds `runrecord.skipped_json` (nullable JSON list); older rows read back as `[]` |
+| `1.2.0` | Adds `invocationrecord.attempt_index` and `runrecord` repeat / `pass_at_1` / `pass_at_k` / `pass_pow_k` columns |
+| `1.3.0` | Adds `invocationrecord.transcript_artifact_id`, `evaluatorresultrecord.turn_index`, and `toolcallrecord.turn_index` |
 
 On every open Eva creates missing tables, then checks the version. A
 database from before `1.1.0` is backed up, then migrated once; later opens do
