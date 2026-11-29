@@ -16,6 +16,7 @@ from typing import Any
 from unittest.mock import NonCallableMock
 
 from core.costing import estimate_cost, provider_of
+from core.evaluators.errors import JudgeAdapterRequired
 from core.llm import _USAGE_LOG, LiteLLMAdapter, _extract_usage, record_completion
 from core.models import Score, UsageRecord
 
@@ -24,9 +25,9 @@ from core.models import Score, UsageRecord
 # JUDGE_NEEDS with a precise reason instead of guessing inputs.
 JUDGE_PROMPT_ONLY = frozenset({
     "relevance", "hallucination", "tone", "task_completion", "safety",
-    "plan_quality", "geval", "rag:answer_relevancy", "rag:faithfulness",
-    "content:bias", "content:toxicity", "content:summarization",
-    "content:prompt_alignment",
+    "plan_quality", "geval", "criteria_judge", "rag:answer_relevancy",
+    "rag:faithfulness", "content:bias", "content:toxicity",
+    "content:summarization", "content:prompt_alignment",
 })
 # name -> (needed input, config key that supplies it, if any)
 JUDGE_NEEDS: dict[str, tuple[str, str | None]] = {
@@ -112,7 +113,9 @@ def build_judge(factory: Any, cfg: dict, llm_adapter: Any) -> tuple[Any | None, 
     """Build the judge evaluator: ``(evaluator, None)`` or ``(None, reason)``."""
     try:
         return factory(cfg, llm_adapter), None
-    except (KeyError, TypeError) as e:
+    except JudgeAdapterRequired:
+        raise
+    except (KeyError, TypeError, ValueError) as e:
         return None, f"invalid evaluator config ({e})"
 
 
