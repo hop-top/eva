@@ -495,15 +495,28 @@ def build_provider(target: ChatTarget) -> ChatProvider:
     return cls(target)
 
 
+def _is_json_content_type(content_type: str | None) -> bool:
+    """Return True when ``content_type`` is absent/empty or a JSON media type."""
+    if not content_type:
+        return True
+    media_type = content_type.split(";", 1)[0].strip().lower()
+    if not media_type:
+        return True
+    return media_type in ("application/json", "text/json") or media_type.endswith("+json")
+
+
 def parse_url_target_response(
     text: str, content_type: str | None = None
 ) -> str | ChatResult:
     """Parse an HTTP URL target response body.
 
-    Returns a ``ChatResult`` when ``text`` is a JSON object with a string
-    ``output`` field (preserving optional ``tool_calls``, ``retrieval_context``,
-    ``model``, and ``usage``); otherwise returns ``text`` unchanged.
+    Returns a ``ChatResult`` when ``content_type`` is absent or JSON and
+    ``text`` is a JSON object with a string ``output`` field (preserving
+    optional ``tool_calls``, ``retrieval_context``, ``model``, and ``usage``);
+    otherwise returns ``text`` unchanged.
     """
+    if not _is_json_content_type(content_type):
+        return text
     try:
         body = json.loads(text)
     except (TypeError, ValueError):

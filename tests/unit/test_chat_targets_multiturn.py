@@ -393,15 +393,23 @@ async def test_url_call_agent_multiturn_payload_and_structured_response():
 
 
 @pytest.mark.asyncio
-async def test_url_call_agent_single_turn_preserves_legacy_payload_and_response():
-    raw_reply = json.dumps({"output": "legacy raw json"})
+async def test_url_call_agent_single_turn_payload_and_json_envelope_response():
+    raw_reply = json.dumps({"output": "unwrapped json reply"})
     with _FakeURLAgentServer(lambda b: (200, "application/json", raw_reply)) as srv:
         ds = Dataset(name="d", target=srv.url)
         call_agent = _build_call_agent(ds)
         res = await call_agent("hello", srv.url)
 
     assert srv.requests[0]["body"] == {"input": "hello"}
-    assert res == raw_reply
+    assert isinstance(res, ChatResult)
+    assert res.text == "unwrapped json reply"
+
+    with _FakeURLAgentServer(lambda b: (200, "text/plain", "plain reply")) as srv_plain:
+        ds_plain = Dataset(name="d", target=srv_plain.url)
+        res_plain = await _build_call_agent(ds_plain)("hello", srv_plain.url)
+
+    assert srv_plain.requests[0]["body"] == {"input": "hello"}
+    assert res_plain == "plain reply"
 
 
 @pytest.mark.asyncio

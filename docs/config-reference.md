@@ -130,12 +130,13 @@ When `target:` is a mapping instead of a URL:
 | `system`      | `string` | No       | `null`  | Optional system prompt prepended to requests.                 |
 | `id`          | `string` | No       | `null`  | Explicit target id override for per-case result storage.      |
 
-#### URL target JSON response format (multi-turn)
+#### URL target JSON response format
 
-In multi-turn runs against an HTTP URL target, Eva sends
-`POST <target>` with `{"input": "<latest user message>", "messages": [{"role", "content"}, ...]}`.
-If the target responds with a JSON object containing a string `"output"` field, Eva
-extracts structured fields into a `ChatResult` (otherwise the raw response text is used as-is):
+Against an HTTP URL target, Eva sends `POST <target>` with `{"input": "<prompt>"}`
+for single-turn runs, or `{"input": "<latest user message>", "messages": [{"role", "content"}, ...]}`
+for multi-turn runs. When the response has a JSON (or absent) `Content-Type` and a JSON
+object body containing a string `"output"` field, Eva extracts structured fields into a
+`ChatResult` (plain-text bodies and JSON objects without a string `"output"` are used as-is):
 
 ```json
 {

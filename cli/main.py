@@ -535,15 +535,19 @@ def _build_call_agent(ds: Any, timeout_s: float | None = None):
                     resp = await client.post(target_url, json=payload)
             except httpx.HTTPError as e:
                 raise TargetError(f"{type(e).__name__}: {e}") from e
+            headers = getattr(resp, "headers", None)
             return parse_url_target_response(
-                resp.text, resp.headers.get("content-type")
+                resp.text, headers.get("content-type") if headers is not None else None
             )
         try:
             async with httpx.AsyncClient(timeout=effective_timeout) as client:
                 resp = await client.post(target_url, json={"input": input})
         except httpx.HTTPError as e:
             raise TargetError(f"{type(e).__name__}: {e}") from e
-        return resp.text
+        headers = getattr(resp, "headers", None)
+        return parse_url_target_response(
+            resp.text, headers.get("content-type") if headers is not None else None
+        )
 
     return call_agent
 

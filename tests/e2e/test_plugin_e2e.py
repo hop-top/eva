@@ -281,3 +281,97 @@ def test_e2e_cli_run_missing_plugin_exits_2(tmp_path):
     )
     assert proc.returncode == 2
     assert "not found" in (proc.stdout + proc.stderr).lower()
+
+
+def test_e2e_cli_run_single_turn_url_json_envelope_with_plugin(tmp_path):
+    """Single-turn HTTP URL target returning JSON {"output": ...} unwraps for --plugin evaluator."""
+    import json
+    import os
+    import subprocess
+    import threading
+    from http.server import BaseHTTPRequestHandler, HTTPServer
+
+    repo = Path(__file__).resolve().parents[2]
+    work_dir = tmp_path / "work"
+    work_dir.mkdir()
+
+    plugin_file = tmp_path / "exact_plugin.py"
+    plugin_file.write_text(
+        "from core.models import Score\n"
+        "from core.plugins import EvaPlugin, EvaSpec\n\n"
+        "class ExactMatchPlugin(EvaPlugin):\n"
+        "    @EvaSpec.hook_impl\n"
+        "    def run_eval(self, response: str, context: dict) -> Score:\n"
+        "        expected = context.get('expected_output')\n"
+        "        ok = response == expected\n"
+        "        return Score(\n"
+        "            value=1.0 if ok else 0.0,\n"
+        "            reason=None if ok else f'expected {expected!r}, got {response!r}',\n"
+        "            metadata={'evaluator_id': 'exact_check'},\n"
+        "        )\n"
+    )
+
+    dataset_file = tmp_path / "suite.yaml"
+    dataset_file.write_text(
+        "name: url_envelope_suite\n"
+        "evaluators:\n"
+        "  - name: exact_check\n"
+        "    mode: binary\n"
+        "tests:\n"
+        "  - id: t1\n"
+        "    input: hello\n"
+        "    expected_output: hello\n"
+    )
+
+    class _EchoJSONHandler(BaseHTTPRequestHandler):
+        def do_POST(self) -> None:
+            length = int(self.headers.get("Content-Length", "0"))
+            body = json.loads(self.rfile.read(length).decode("utf-8"))
+            payload = json.dumps({"output": body["input"]}).encode("utf-8")
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(payload)))
+            self.end_headers()
+            self.wfile.write(payload)
+
+        def log_message(self, format: str, *args) -> None:
+            return
+
+    srv = HTTPServer(("127.0.0.1", 0), _EchoJSONHandler)
+    thread = threading.Thread(target=srv.serve_forever, daemon=True)
+    thread.start()
+    try:
+        host, port = srv.server_address
+        env = {**os.environ, "PYTHONPATH": str(repo)}
+        env.pop("EVA_JUDGE_MODEL", None)
+        proc = subprocess.run(
+            [
+                sys.executable,
+                "-m",
+                "cli.main",
+                "run",
+                "--dataset",
+                str(dataset_file),
+                "--target",
+                f"http://{host}:{port}/echo",
+                "--plugin",
+                str(plugin_file),
+                "--no-tui",
+                "--format",
+                "json",
+            ],
+            cwd=work_dir,
+            env=env,
+            capture_output=True,
+            text=True,
+        )
+    finally:
+        srv.shutdown()
+        srv.server_close()
+        thread.join(timeout=5)
+
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    data = json.loads(proc.stdout)
+    assert data["passed"] is True
+    assert data["results"][0]["evaluator"] == "exact_check"
+    assert data["results"][0]["score"]["value"] == 1.0
