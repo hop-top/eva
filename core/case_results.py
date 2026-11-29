@@ -256,6 +256,7 @@ def build_record(
     *, dataset: str, target_id: str, case: str, case_hash_hex: str,
     results: list[Any], run_id: str, at: str,
     provider: str | None = None, model: str | None = None,
+    passed_override: bool | None = None,
 ) -> CaseResult | None:
     """Record for one case from its evaluator ``Result``s, or None when it
     must not be recorded (upstream error, or no evaluator applied)."""
@@ -265,7 +266,7 @@ def build_record(
     return CaseResult(
         dataset=dataset, target_id=target_id, case=case,
         case_hash=hash_of(case_hash_hex),
-        passed=all(r.passed for r in results),
+        passed=all(r.passed for r in results) if passed_override is None else passed_override,
         score=(sum(vals) / len(vals)) if vals else None,
         evaluators=[
             EvaluatorOutcome(name=r.evaluator, passed=r.passed,
