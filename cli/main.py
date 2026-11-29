@@ -217,6 +217,11 @@ def run(
         help="Dataset mode: k for pass@k and pass^k (default: --repeat; "
         "requires 1 <= k <= repeat).",
     ),
+    plugin: list[Path] | None = typer.Option(
+        None, "--plugin",
+        help="Dataset mode: path to a Python plugin file "
+        "(repeatable; overrides default ./plugins.py).",
+    ),
 ):
     """Run evaluations.
 
@@ -275,6 +280,9 @@ def run(
         if repeat is not None or k is not None:
             console.print("[red]Error:[/red] --repeat/--k apply to dataset mode only")
             raise typer.Exit(2)
+        if plugin:
+            console.print("[red]Error:[/red] --plugin applies to dataset mode only")
+            raise typer.Exit(2)
         from cli.run_contract import run_contract_cli
 
         chosen_fmt = fmt or ("json" if not sys.stdout.isatty() else "text")
@@ -304,7 +312,7 @@ def run(
     from core.evaluators.errors import EvaluatorConfigError
     from core.llm import JudgeConfigError, build_llm_adapter
     from rich.markup import escape
-    from core.loader import build_manager
+    from core.loader import PluginLoadError, build_manager
     from core.runner import Runner
     from core.storage import SqliteStorage
 
@@ -396,7 +404,14 @@ def run(
                 err=True,
             )
             ds = ds.model_copy(update={"tests": sel.selected})
-    pm = build_manager(plugin_file=Path("plugins.py"))
+    try:
+        if plugin:
+            pm = build_manager(plugin_files=plugin)
+        else:
+            pm = build_manager(plugin_file=Path("plugins.py"))
+    except PluginLoadError as e:
+        console.print(f"[red]Error:[/red] {escape(str(e))}")
+        raise typer.Exit(2)
     # Judge adapter: EVA_JUDGE_MODEL env / eva.yaml judge.model. None is fine —
     # judge-based builtin refs then skip with a reason (surfaced below).
     try:

@@ -18,14 +18,23 @@ Eva defines its plugin interface via **Hook Specifications** (hookspecs). To imp
 
 ---
 
-## 1. Local Plugins (`eva_plugins.py`)
+## 1. Local Plugins (`plugins.py` / `--plugin`)
 
-The fastest way to add a custom evaluator is to use the `eva_plugins.py` file in your project root. Eva loads this file automatically during its initialization.
+The fastest way to add a custom evaluator is to place a `plugins.py` file in your current working directory (scaffolded by `eva init`). When `--plugin` is omitted, `eva run` loads `./plugins.py` automatically if present.
+
+To load one or more plugin files from another path, pass `--plugin <path>` (repeatable) to `eva run`:
+
+```bash
+eva run --dataset evals/suite.yaml --plugin path/to/plugins.py --no-tui
+eva run --dataset evals/suite.yaml --plugin a.py --plugin b.py --no-tui
+```
+
+Explicit `--plugin` paths replace the default `./plugins.py` lookup and exit with code `2` if a file does not exist or fails to load. Eva adds each plugin file's parent directory to `sys.path` before loading it, so sibling helper modules next to your plugin file can be imported directly.
 
 ### Example: Creating a `LengthEvaluator`
 
 ```python
-# eva_plugins.py
+# plugins.py
 from core.plugins import EvaPlugin, EvaSpec
 from core.models import Score
 
