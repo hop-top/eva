@@ -164,8 +164,9 @@ def test_malformed_judge_output_scored_like_dataset_mode(tmp_path):
     with patch("litellm.acompletion", new_callable=AsyncMock) as m:
         m.return_value = _resp("no number here")
         r = evaluate_contract(c, "a", llm_adapter=_adapter(), prompt="p")
-    assert r.outcomes[0].score == 0.5
-    assert r.outcomes[0].reason == "no number here"
+    assert m.await_count == 3
+    assert r.outcomes[0].score == 0.0
+    assert r.outcomes[0].reason == "judge parse error: no number here"
 
 
 def test_every_judge_factory_is_classified():
@@ -208,3 +209,38 @@ def test_cli_entry_prompt_file_missing_is_bad_input(tmp_path, monkeypatch):
     code = run_contract_cli(c, str(i), "json", False, stdout=io.StringIO(), stderr=err,
                             prompt_file=str(tmp_path / "nope.txt"))
     assert code == 2 and "nope.txt" in err.getvalue()
+
+
+def test_contract_applicable_false_passes_and_excluded_from_denominator(tmp_path):
+    from cli.run_contract import _format_text, _passed
+
+    assert _passed(0.0, "binary", 1.0, applicable=False) is True
+    assert _passed(0.0, "threshold", 0.9, applicable=False) is True
+
+    c = _contract(
+        tmp_path,
+        """
+          - name: relevance
+            mode: threshold
+            min_score: 0.9
+          - name: contains
+            substring: ok
+        """,
+    )
+    na_reply = '{"reasoning": "not applicable to this check", "applicable": false, "score": 0.0}'
+    with patch("litellm.acompletion", new_callable=AsyncMock) as m:
+        m.return_value = _resp(na_reply)
+        report = evaluate_contract(c, "ok", llm_adapter=_adapter(), prompt="p")
+
+    assert report.passed is True
+    rel, cont = report.outcomes
+    assert rel.applicable is False and rel.passed is True
+    assert cont.applicable is True and cont.passed is True
+
+    payload = json.loads(report.to_json())
+    assert payload["evaluators"][0]["applicable"] is False
+    assert payload["evaluators"][1]["applicable"] is True
+
+    text = _format_text(report, quiet=False)
+    assert "[N/A] relevance" in text
+    assert "1/1 evaluators (1 N/A)" in text

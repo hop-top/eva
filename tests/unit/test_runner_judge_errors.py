@@ -130,7 +130,7 @@ async def test_dataset_judge_exception_records_zero_and_continues(exc, expected_
         pm=make_manager(), call_agent=_fake_agent, llm_adapter=adapter
     ).execute(ds)
 
-    assert adapter.calls == 2
+    assert adapter.calls == 4
     assert run.passed is False
     by_key = {(r.test_id, r.evaluator): r for r in run.results}
     assert set(by_key) == {
@@ -293,3 +293,130 @@ async def test_dataset_judge_error_in_warn_mode_does_not_fail_run():
     assert run.results[0].score.value == 0.0
     assert run.results[0].score.reason == "judge error: ConnectionError: endpoint down"
     assert run.results[0].passed is True
+
+
+@pytest.mark.asyncio
+async def test_dataset_runner_all_na_marks_case_unscored_and_records_skip():
+    class _NAOnlyAdapter:
+        async def complete(self, messages, **kwargs):
+            return LLMCompletion(
+                content='{"reasoning": "metric does not apply", "applicable": false}',
+                provider="stub",
+                model="stub-judge",
+                usage={},
+                raw_response=None,
+            )
+
+    ds = Dataset(
+        name="all-na",
+        target="http://fake/agent",
+        evaluators=[{"name": "relevance", "mode": "threshold", "min_score": 0.8}],
+        tests=[
+            EvaTestCase(id="na_case", input="hello", metadata={"category": "chat"}),
+        ],
+    )
+
+    run = await Runner(
+        pm=make_manager(), call_agent=_fake_agent, llm_adapter=_NAOnlyAdapter()
+    ).execute(ds)
+
+    assert run.passed is True
+    assert len(run.results) == 1
+    assert run.results[0].passed is True
+    assert run.results[0].score.metadata["applicable"] is False
+    assert "na_case: all evaluators N/A" in run.skipped
+    (outcome,) = run.cases
+    assert outcome.test_id == "na_case"
+    assert outcome.scored is False
+    assert outcome.passed is False
+    assert run.categories == {}
+
+
+@pytest.mark.asyncio
+async def test_dataset_runner_mixed_na_and_applicable_excludes_na_from_case_outcome():
+    class _NAAdapter:
+        async def complete(self, messages, **kwargs):
+            return LLMCompletion(
+                content='{"reasoning": "not applicable", "applicable": false, "score": 0.0}',
+                provider="stub",
+                model="stub-judge",
+                usage={},
+                raw_response=None,
+            )
+
+    ds = Dataset(
+        name="mixed-na",
+        target="http://fake/agent",
+        evaluators=[
+            {"name": "relevance", "mode": "binary"},
+            {"name": "contains", "substring": "ok", "mode": "binary"},
+        ],
+        tests=[
+            EvaTestCase(id="pass_case", input="p1", metadata={"category": "mix"}),
+        ],
+    )
+
+    run = await Runner(
+        pm=make_manager(), call_agent=_fake_agent, llm_adapter=_NAAdapter()
+    ).execute(ds)
+
+    assert run.passed is True
+    assert "pass_case: all evaluators N/A" not in run.skipped
+    (outcome,) = run.cases
+    assert outcome.scored is True
+    assert outcome.passed is True
+    assert run.categories["mix"].passed == 1 and run.categories["mix"].total == 1
+
+    ds_fail = Dataset(
+        name="mixed-na-fail",
+        target="http://fake/agent",
+        evaluators=[
+            {"name": "relevance", "mode": "binary"},
+            {"name": "contains", "substring": "MISSING", "mode": "binary"},
+        ],
+        tests=[
+            EvaTestCase(id="fail_case", input="p2", metadata={"category": "mix"}),
+        ],
+    )
+    run_fail = await Runner(
+        pm=make_manager(), call_agent=_fake_agent, llm_adapter=_NAAdapter()
+    ).execute(ds_fail)
+    assert run_fail.passed is False
+    (fail_outcome,) = run_fail.cases
+    assert fail_outcome.scored is True
+    assert fail_outcome.passed is False
+
+
+@pytest.mark.asyncio
+async def test_dataset_runner_malformed_judge_retries_and_fails_with_zero():
+    class _AlwaysGarbageAdapter:
+        def __init__(self):
+            self.calls = 0
+
+        async def complete(self, messages, **kwargs):
+            self.calls += 1
+            return LLMCompletion(
+                content="totally invalid judge output",
+                provider="stub",
+                model="stub-judge",
+                usage={},
+                raw_response=None,
+            )
+
+    adapter = _AlwaysGarbageAdapter()
+    ds = Dataset(
+        name="malformed-judge",
+        target="http://fake/agent",
+        evaluators=[{"name": "relevance", "mode": "threshold", "min_score": 0.5}],
+        tests=[EvaTestCase(id="t1", input="p1")],
+    )
+
+    run = await Runner(
+        pm=make_manager(), call_agent=_fake_agent, llm_adapter=adapter
+    ).execute(ds)
+
+    assert adapter.calls == 3
+    assert run.passed is False
+    assert run.results[0].score.value == 0.0
+    assert run.results[0].passed is False
+    assert run.results[0].score.reason.startswith("judge parse error:")

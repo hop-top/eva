@@ -110,16 +110,36 @@ def build_judge(factory: Any, cfg: dict, llm_adapter: Any) -> tuple[Any | None, 
 
 
 async def run_judge(
-    evaluator: Any, prompt: str, response: str, **context: Any
+    evaluator: Any,
+    prompt: str,
+    response: str,
+    *,
+    max_retries: int = 2,
+    **context: Any,
 ) -> Score:
-    """Score ``(prompt, response)``; a failed judge call yields a 0.0 Score."""
-    try:
-        return await evaluator.evaluate(
-            prompt=prompt, response=response, **context
-        )
-    except Exception as e:  # endpoint down, timeout, auth, ...
-        msg = (str(e).strip().splitlines() or [""])[0]
-        return Score(
-            value=0.0,
-            reason=f"judge error: {type(e).__name__}: {msg}".rstrip(": "),
-        )
+    """Score ``(prompt, response)`` with bounded retries on errors and parse failures."""
+    attempts = max(0, max_retries) + 1
+    last_score: Score | None = None
+    last_exc: Exception | None = None
+    for _ in range(attempts):
+        try:
+            score = await evaluator.evaluate(
+                prompt=prompt, response=response, **context
+            )
+        except Exception as e:  # endpoint down, timeout, auth, ...
+            last_exc = e
+            last_score = None
+            continue
+        if (score.metadata or {}).get("parse_error") is True:
+            last_score = score
+            last_exc = None
+            continue
+        return score
+    if last_score is not None:
+        return last_score
+    assert last_exc is not None
+    msg = (str(last_exc).strip().splitlines() or [""])[0]
+    return Score(
+        value=0.0,
+        reason=f"judge error: {type(last_exc).__name__}: {msg}".rstrip(": "),
+    )

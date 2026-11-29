@@ -95,3 +95,142 @@ async def test_run_judge_passes_prompt_and_response():
             return Score(value=1.0, reason=f"{prompt}|{response}")
 
     assert (await run_judge(Ok(), "P", "R")).reason == "P|R"
+
+
+@pytest.mark.asyncio
+async def test_run_judge_retries_transient_exception_and_succeeds():
+    from core.models import Score
+
+    class Flaky:
+        def __init__(self):
+            self.calls = 0
+
+        async def evaluate(self, prompt, response):
+            self.calls += 1
+            if self.calls < 3:
+                raise TimeoutError("transient timeout")
+            return Score(value=0.85, reason="recovered")
+
+    ev = Flaky()
+    score = await run_judge(ev, "p", "r")
+    assert ev.calls == 3
+    assert score.value == pytest.approx(0.85)
+    assert score.reason == "recovered"
+
+
+@pytest.mark.asyncio
+async def test_run_judge_exhausts_retries_on_exception():
+    class AlwaysBoom:
+        def __init__(self):
+            self.calls = 0
+
+        async def evaluate(self, prompt, response):
+            self.calls += 1
+            raise RuntimeError("still down\nsecond line")
+
+    ev = AlwaysBoom()
+    score = await run_judge(ev, "p", "r")
+    assert ev.calls == 3
+    assert score.value == 0.0
+    assert score.reason == "judge error: RuntimeError: still down"
+
+
+@pytest.mark.asyncio
+async def test_run_judge_retries_parse_error_and_succeeds():
+    from core.models import Score
+
+    class FlakyParse:
+        def __init__(self):
+            self.calls = 0
+
+        async def evaluate(self, prompt, response):
+            self.calls += 1
+            if self.calls == 1:
+                return Score(
+                    value=0.0,
+                    reason="judge parse error: garbage",
+                    metadata={"evaluator_id": "relevance", "parse_error": True},
+                )
+            return Score(
+                value=0.9,
+                reason="valid json",
+                metadata={"evaluator_id": "relevance", "applicable": True},
+            )
+
+    ev = FlakyParse()
+    score = await run_judge(ev, "p", "r")
+    assert ev.calls == 2
+    assert score.value == pytest.approx(0.9)
+    assert score.reason == "valid json"
+
+
+@pytest.mark.asyncio
+async def test_run_judge_exhausts_retries_on_parse_error():
+    from core.models import Score
+
+    class AlwaysBadParse:
+        def __init__(self):
+            self.calls = 0
+
+        async def evaluate(self, prompt, response):
+            self.calls += 1
+            return Score(
+                value=0.0,
+                reason="judge parse error: nope",
+                metadata={"evaluator_id": "relevance", "parse_error": True},
+            )
+
+    ev = AlwaysBadParse()
+    score = await run_judge(ev, "p", "r")
+    assert ev.calls == 3
+    assert score.value == 0.0
+    assert score.reason == "judge parse error: nope"
+    assert score.metadata.get("parse_error") is True
+
+
+@pytest.mark.asyncio
+async def test_run_judge_never_retries_valid_low_score_or_na():
+    from core.models import Score
+
+    class ValidLow:
+        def __init__(self):
+            self.calls = 0
+
+        async def evaluate(self, prompt, response):
+            self.calls += 1
+            return Score(value=0.0, reason="legitimately wrong", metadata={"applicable": True})
+
+    low = ValidLow()
+    score = await run_judge(low, "p", "r")
+    assert low.calls == 1
+    assert score.value == 0.0
+
+    class ValidNA:
+        def __init__(self):
+            self.calls = 0
+
+        async def evaluate(self, prompt, response):
+            self.calls += 1
+            return Score(value=1.0, reason="not applicable", metadata={"applicable": False})
+
+    na = ValidNA()
+    na_score = await run_judge(na, "p", "r")
+    assert na.calls == 1
+    assert na_score.metadata["applicable"] is False
+
+
+@pytest.mark.asyncio
+async def test_run_judge_respects_custom_max_retries():
+    class Boom:
+        def __init__(self):
+            self.calls = 0
+
+        async def evaluate(self, prompt, response):
+            self.calls += 1
+            raise RuntimeError("boom")
+
+    ev = Boom()
+    score = await run_judge(ev, "p", "r", max_retries=0)
+    assert ev.calls == 1
+    assert score.value == 0.0
+    assert score.reason == "judge error: RuntimeError: boom"

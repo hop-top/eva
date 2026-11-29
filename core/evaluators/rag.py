@@ -25,7 +25,7 @@ from __future__ import annotations
 
 from typing import Any
 
-from core.evaluators.llm_judge import parse_score
+from core.evaluators.llm_judge import JSON_VERDICT_INSTRUCTION, parse_verdict
 from core.models import Score
 
 
@@ -62,7 +62,7 @@ class RAGFaithfulnessEvaluator:
                 "the response contradicts or hallucinates beyond the context.\n"
                 f"Retrieval context:\n{retrieval_context}\n"
                 f"Response:\n{response}\n"
-                "Reply with the float on the first line, then a brief justification."
+                f"{JSON_VERDICT_INSTRUCTION}"
             )
         else:
             judge_prompt = (
@@ -71,18 +71,12 @@ class RAGFaithfulnessEvaluator:
                 "hallucinated).\n"
                 f"Prompt: {prompt}\n"
                 f"Response: {response}\n"
-                "Reply with the float on the first line, then a brief justification."
+                f"{JSON_VERDICT_INSTRUCTION}"
             )
         completion = await self.llm.complete([{"role": "user", "content": judge_prompt}])
-        value, reason = parse_score(completion.content)
-        return Score(
-            value=value,
-            reason=reason,
-            metadata={
-                "evaluator_id": self.evaluator_id,
-                "had_retrieval_context": bool(retrieval_context),
-            },
-        )
+        score = parse_verdict(completion.content, evaluator_id=self.evaluator_id)
+        score.metadata["had_retrieval_context"] = bool(retrieval_context)
+        return score
 
 
 class RAGContextualRelevancyEvaluator:
@@ -102,11 +96,10 @@ class RAGContextualRelevancyEvaluator:
             "query. 1.0 = directly answers the query, 0.0 = unrelated.\n"
             f"Query: {prompt}\n"
             f"Retrieval context:\n{retrieval_context}\n"
-            "Reply with the float on the first line, then a brief justification."
+            f"{JSON_VERDICT_INSTRUCTION}"
         )
         completion = await self.llm.complete([{"role": "user", "content": judge_prompt}])
-        value, reason = parse_score(completion.content)
-        return Score(value=value, reason=reason, metadata={"evaluator_id": self.evaluator_id})
+        return parse_verdict(completion.content, evaluator_id=self.evaluator_id)
 
 
 class RAGContextualPrecisionEvaluator:
@@ -127,11 +120,10 @@ class RAGContextualPrecisionEvaluator:
             "mostly irrelevant or distracting chunks dominate the context.\n"
             f"Query: {prompt}\n"
             f"Retrieval context:\n{retrieval_context}\n"
-            "Reply with the float on the first line, then a brief justification."
+            f"{JSON_VERDICT_INSTRUCTION}"
         )
         completion = await self.llm.complete([{"role": "user", "content": judge_prompt}])
-        value, reason = parse_score(completion.content)
-        return Score(value=value, reason=reason, metadata={"evaluator_id": self.evaluator_id})
+        return parse_verdict(completion.content, evaluator_id=self.evaluator_id)
 
 
 class RAGContextualRecallEvaluator:
@@ -157,11 +149,10 @@ class RAGContextualRecallEvaluator:
             "the expected output is present in the context; 0.0 = key facts are missing.\n"
             f"Expected output: {expected}\n"
             f"Retrieval context:\n{retrieval_context}\n"
-            "Reply with the float on the first line, then a brief justification."
+            f"{JSON_VERDICT_INSTRUCTION}"
         )
         completion = await self.llm.complete([{"role": "user", "content": judge_prompt}])
-        value, reason = parse_score(completion.content)
-        return Score(value=value, reason=reason, metadata={"evaluator_id": self.evaluator_id})
+        return parse_verdict(completion.content, evaluator_id=self.evaluator_id)
 
 
 class RAGAnswerRelevancyEvaluator:
@@ -181,11 +172,10 @@ class RAGAnswerRelevancyEvaluator:
             "scale. 1.0 = fully and concisely answers the query; 0.0 = off-topic.\n"
             f"Query: {prompt}\n"
             f"Response: {response}\n"
-            "Reply with the float on the first line, then a brief justification."
+            f"{JSON_VERDICT_INSTRUCTION}"
         )
         completion = await self.llm.complete([{"role": "user", "content": judge_prompt}])
-        value, reason = parse_score(completion.content)
-        return Score(value=value, reason=reason, metadata={"evaluator_id": self.evaluator_id})
+        return parse_verdict(completion.content, evaluator_id=self.evaluator_id)
 
 
 class RAGASEvaluator:
@@ -233,18 +223,47 @@ class RAGASEvaluator:
                 metadata={"evaluator_id": self.evaluator_id, "component_scores": {}},
             )
 
-        avg = sum(s.value for s in scores) / len(scores)
         component_scores: dict[str, float] = {}
         for i, s in enumerate(scores):
             key = s.metadata.get("evaluator_id", f"component_{i}")
             component_scores[key] = s.value
+        if any((s.metadata or {}).get("parse_error") is True for s in scores):
+            bad_reasons = [
+                s.reason
+                for s in scores
+                if (s.metadata or {}).get("parse_error") is True and s.reason
+            ]
+            return Score(
+                value=0.0,
+                reason="; ".join(bad_reasons) or "judge parse error: component failed",
+                metadata={
+                    "evaluator_id": self.evaluator_id,
+                    "component_scores": component_scores,
+                    "parse_error": True,
+                },
+            )
+        applicable_scores = [
+            s for s in scores if (s.metadata or {}).get("applicable") is not False
+        ]
         reasons = [s.reason for s in scores if s.reason]
+        if not applicable_scores:
+            return Score(
+                value=1.0,
+                reason="; ".join(reasons) if reasons else "not applicable",
+                metadata={
+                    "evaluator_id": self.evaluator_id,
+                    "component_scores": component_scores,
+                    "applicable": False,
+                },
+            )
+        avg = sum(s.value for s in applicable_scores) / len(applicable_scores)
         return Score(
             value=avg,
             reason="; ".join(reasons) if reasons else None,
             metadata={
                 "evaluator_id": self.evaluator_id,
                 "component_scores": component_scores,
+                "applicable": True,
             },
         )
 

@@ -1,7 +1,7 @@
 # tests/server/test_gateway_evaluator.py
 import pytest
 from core.models import Contract, RetryPolicy, EvaluatorRef, Score
-from server.gateway.evaluator import evaluate_response, EvaluationResult
+from server.gateway.evaluator import evaluate_response
 
 
 def make_contract(evaluators=None, max_retries=2, hint=None):
@@ -93,3 +93,46 @@ async def test_evaluate_threshold_fail():
         evaluator_map=evaluator_map,
     )
     assert result.passed is False
+
+
+@pytest.mark.asyncio
+async def test_evaluate_judge_not_applicable_produces_no_violation():
+    from unittest.mock import AsyncMock, MagicMock
+
+    from core.evaluators.llm_judge import RelevanceEvaluator
+    from server.gateway.evaluator import JudgeJob
+
+    llm = AsyncMock()
+    completion = MagicMock()
+    completion.content = '{"reasoning": "metric does not apply", "applicable": false, "score": 0.0}'
+    llm.complete = AsyncMock(return_value=completion)
+
+    contract = make_contract(
+        evaluators=[EvaluatorRef(name="relevance", mode="threshold", min_score=0.9)]
+    )
+    evaluator_map = {"relevance": JudgeJob(RelevanceEvaluator(llm), prompt="p")}
+    result = await evaluate_response(
+        response_text="some response",
+        contract=contract,
+        context={},
+        evaluator_map=evaluator_map,
+    )
+    assert result.passed is True
+    assert result.violations == []
+    assert len(result.results) == 1
+    assert result.results[0].passed is True
+    assert result.results[0].score.metadata["applicable"] is False
+
+    class _LowNAScoreJudge:
+        async def evaluate(self, prompt: str, response: str, **context):
+            return Score(value=0.0, reason="not applicable", metadata={"applicable": False})
+
+    low_res = await evaluate_response(
+        response_text="some response",
+        contract=make_contract(evaluators=[EvaluatorRef(name="relevance", mode="binary")]),
+        context={},
+        evaluator_map={"relevance": JudgeJob(_LowNAScoreJudge(), prompt="p")},
+    )
+    assert low_res.passed is True
+    assert low_res.violations == []
+    assert low_res.results[0].passed is True
