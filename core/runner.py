@@ -14,7 +14,7 @@ from core.case_results import build_record
 from core.costing import estimate_cost, provider_of, usage_from_reply
 from core.dataset import Dataset, case_hash
 from core.evaluators.errors import JudgeAdapterRequired, build_evaluator
-from core.evaluators.judge_support import run_judge
+from core.evaluators.judge_support import case_missing_input_reason, run_judge
 from core.events import EventSink, NullEventSink
 from core.models import (
     Artifact, EvaluatorResult, Invocation, Result, Run, Score, UsageRecord,
@@ -208,6 +208,8 @@ class Runner:
                     "retrieval_context": test.retrieval_context,
                     "expected_output": test.expected_output,
                     "planned_steps": test.planned_steps,
+                    "expected_tools": test.expected_tools,
+                    "expected_args": test.expected_args,
                     "metadata": test.metadata,
                 }
                 self.pm.hook.before_eval(test_id=test.id, context=run_ctx)
@@ -268,6 +270,14 @@ class Runner:
                             for k, v in eval_ctx.items()
                             if k not in ("test",)
                         }
+                        why = case_missing_input_reason(
+                            cfg_dict.get("name", ""), cfg_dict, judge_ctx
+                        )
+                        if why is not None:
+                            run_skipped.append(
+                                f"{test.id} ({cfg_dict.get('name')}): {why}"
+                            )
+                            continue
                         score = await run_judge(
                             instance, test.input, response, **judge_ctx
                         )
