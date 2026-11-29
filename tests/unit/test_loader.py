@@ -237,7 +237,7 @@ def test_cli_run_with_valid_plugin_loads_custom_evaluator(tmp_path, monkeypatch)
     monkeypatch.chdir(work_dir)
     monkeypatch.setattr(sys, "path", list(sys.path))
     monkeypatch.delitem(sys.modules, "cli_sibling_helper", raising=False)
-    monkeypatch.setattr("cli.main._build_call_agent", lambda _ds: _fake_agent)
+    monkeypatch.setattr("cli.main._build_call_agent", lambda _ds, **_kwargs: _fake_agent)
 
     runner = CliRunner()
     res = runner.invoke(
@@ -301,7 +301,7 @@ def test_cli_run_repeatable_plugin_flags(tmp_path, monkeypatch):
 
     monkeypatch.chdir(work_dir)
     monkeypatch.setattr(sys, "path", list(sys.path))
-    monkeypatch.setattr("cli.main._build_call_agent", lambda _ds: _fake_agent)
+    monkeypatch.setattr("cli.main._build_call_agent", lambda _ds, **_kwargs: _fake_agent)
 
     runner = CliRunner()
     res = runner.invoke(
