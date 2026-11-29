@@ -154,3 +154,130 @@ def test_sample_plugin_fixture_loads():
     finally:
         sys.path.pop(0)
         sys.modules.pop("sample_plugin", None)
+
+
+# ---------------------------------------------------------------------------
+# CLI --plugin with sibling import outside CWD (subprocess E2E)
+# ---------------------------------------------------------------------------
+
+
+def test_e2e_cli_run_with_plugin_outside_cwd_and_sibling_import(tmp_path):
+    """`eva run --dataset ... --plugin <outside_cwd> --no-tui` loads a plugin importing a sibling module."""
+    import json
+    import os
+    import subprocess
+
+    from tests.fake_chat_server import FakeChatServer
+
+    repo = Path(__file__).resolve().parents[2]
+    work_dir = tmp_path / "work"
+    work_dir.mkdir()
+    plugin_dir = tmp_path / "external_plugins"
+    plugin_dir.mkdir()
+
+    (plugin_dir / "sibling_scoring.py").write_text(
+        "def verify_reply(text: str) -> tuple[float, str]:\n"
+        "    if 'pong' in text:\n"
+        "        return 1.0, 'sibling-helper-ok'\n"
+        "    return 0.0, 'missing pong'\n"
+    )
+    plugin_file = plugin_dir / "my_plugins.py"
+    plugin_file.write_text(
+        "from core.models import Score\n"
+        "from core.plugins import EvaPlugin, EvaSpec\n"
+        "from sibling_scoring import verify_reply\n\n"
+        "class PingPlugin(EvaPlugin):\n"
+        "    @EvaSpec.hook_impl\n"
+        "    def run_eval(self, response: str, context: dict) -> Score:\n"
+        "        value, reason = verify_reply(response)\n"
+        "        return Score(value=value, reason=reason, metadata={'evaluator_id': 'ping_check'})\n"
+    )
+
+    dataset_file = tmp_path / "suite.yaml"
+    dataset_file.write_text(
+        "name: ext_plugin_suite\n"
+        "evaluators:\n"
+        "  - name: ping_check\n"
+        "    mode: binary\n"
+        "tests:\n"
+        "  - id: t1\n"
+        "    input: ping\n"
+    )
+
+    env = {**os.environ, "PYTHONPATH": str(repo)}
+    env.pop("EVA_JUDGE_MODEL", None)
+
+    with FakeChatServer(lambda _prompt: {"content": "pong"}) as srv:
+        proc = subprocess.run(
+            [
+                sys.executable,
+                "-m",
+                "cli.main",
+                "run",
+                "--dataset",
+                str(dataset_file),
+                "--provider",
+                "openai",
+                "--base-url",
+                f"{srv.url}/v1",
+                "--model",
+                "fake-model",
+                "--plugin",
+                str(plugin_file),
+                "--no-tui",
+                "--format",
+                "json",
+            ],
+            cwd=work_dir,
+            env=env,
+            capture_output=True,
+            text=True,
+        )
+
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    data = json.loads(proc.stdout)
+    assert data["passed"] is True
+    assert len(data["results"]) == 1
+    assert data["results"][0]["evaluator"] == "ping_check"
+    assert data["results"][0]["score"]["reason"] == "sibling-helper-ok"
+
+
+def test_e2e_cli_run_missing_plugin_exits_2(tmp_path):
+    """`eva run --plugin <missing>` exits with code 2 before calling target."""
+    import os
+    import subprocess
+
+    repo = Path(__file__).resolve().parents[2]
+    dataset_file = tmp_path / "suite.yaml"
+    dataset_file.write_text(
+        "name: missing_plugin_suite\n"
+        "target: http://127.0.0.1:9/chat\n"
+        "evaluators:\n"
+        "  - name: custom\n"
+        "    mode: binary\n"
+        "tests:\n"
+        "  - id: t1\n"
+        "    input: hello\n"
+    )
+    env = {**os.environ, "PYTHONPATH": str(repo)}
+    env.pop("EVA_JUDGE_MODEL", None)
+
+    proc = subprocess.run(
+        [
+            sys.executable,
+            "-m",
+            "cli.main",
+            "run",
+            "--dataset",
+            str(dataset_file),
+            "--plugin",
+            str(tmp_path / "does_not_exist.py"),
+            "--no-tui",
+        ],
+        cwd=tmp_path,
+        env=env,
+        capture_output=True,
+        text=True,
+    )
+    assert proc.returncode == 2
+    assert "not found" in (proc.stdout + proc.stderr).lower()
