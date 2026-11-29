@@ -212,7 +212,7 @@ class ToolCall(BaseModel):
 class UsageRecord(BaseModel):
     usage_id: str              # UUID as str
     invocation_id: str         # FK to Invocation
-    scope: str                 # "agent" | "evaluator_judge" | "tool"
+    scope: str                 # "agent" | "evaluator_judge" | "user_simulator" | "tool"
     provider: Optional[str] = None
     model: str
     prompt_tokens: Optional[int] = None
