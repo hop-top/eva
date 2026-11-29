@@ -1,5 +1,6 @@
 # core/runner.py
 import asyncio
+from dataclasses import dataclass
 import json
 import uuid
 from datetime import datetime, timezone
@@ -7,7 +8,14 @@ from typing import Any, Callable, Awaitable
 
 import pluggy
 
-from core.categories import CaseOutcome, case_labels, category_scores
+from core.categories import (
+    CaseOutcome,
+    case_labels,
+    category_scores,
+    pass_at_1,
+    pass_at_k,
+    pass_pow_k,
+)
 from core.chat_targets import ChatResult, TargetError
 from core.adapters import CaseResultStore
 from core.case_results import build_record
@@ -44,6 +52,14 @@ def _make_noop_adapter():
             return _NoopSpan()
 
     return _Noop()
+
+
+@dataclass
+class _AttemptRecord:
+    results: list[Result]
+    outcome: CaseOutcome
+    target_error: str | None
+    chat: ChatResult | None
 
 
 class Runner:
@@ -138,13 +154,77 @@ class Runner:
             raw_usage_json=json.dumps(usage),
         )
 
+    @staticmethod
+    def _validate_repeat_k(repeat: int, k: int | None) -> tuple[int, int]:
+        if repeat < 1:
+            raise ValueError(f"repeat must be at least 1, got {repeat}")
+        k_val = repeat if k is None else k
+        if k_val < 1:
+            raise ValueError(f"k must be at least 1, got {k_val}")
+        if k_val > repeat:
+            raise ValueError(f"k ({k_val}) cannot exceed repeat ({repeat})")
+        return repeat, k_val
+
+    @staticmethod
+    def _aggregate_repeat_outcomes(
+        case_attempts: list[list[CaseOutcome]],
+        k: int,
+    ) -> tuple[list[CaseOutcome], float | None, float | None, float | None]:
+        """Aggregate per-attempt CaseOutcomes into one CaseOutcome per case
+        plus run-level arithmetic means for (pass@1, pass@k, pass^k).
+        """
+        cases: list[CaseOutcome] = []
+        p1_vals: list[float] = []
+        pk_vals: list[float] = []
+        ppk_vals: list[float] = []
+
+        for attempts in case_attempts:
+            if not attempts:
+                continue
+            first = attempts[0]
+            scored_attempts = [a for a in attempts if a.scored]
+            n = len(scored_attempts)
+            c = sum(1 for a in scored_attempts if a.passed)
+            p1 = pass_at_1(n, c)
+            pk = pass_at_k(n, c, k)
+            ppk = pass_pow_k(n, c, k)
+            outcome = CaseOutcome(
+                test_id=first.test_id,
+                category=first.category,
+                added=first.added,
+                scored=n > 0,
+                passed=n > 0 and c == n,
+                attempts=len(attempts),
+                passed_attempts=c,
+                pass_at_1=p1,
+                pass_at_k=pk,
+                pass_pow_k=ppk,
+            )
+            cases.append(outcome)
+            if outcome.scored:
+                if p1 is not None:
+                    p1_vals.append(p1)
+                if pk is not None:
+                    pk_vals.append(pk)
+                if ppk is not None:
+                    ppk_vals.append(ppk)
+
+        mean_p1 = sum(p1_vals) / len(p1_vals) if p1_vals else None
+        mean_pk = sum(pk_vals) / len(pk_vals) if pk_vals else None
+        mean_ppk = sum(ppk_vals) / len(ppk_vals) if ppk_vals else None
+        return cases, mean_p1, mean_pk, mean_ppk
+
     async def execute(
-        self, dataset: Dataset, on_test_done: Callable[[], None] | None = None
+        self,
+        dataset: Dataset,
+        on_test_done: Callable[[], None] | None = None,
+        repeat: int = 1,
+        k: int | None = None,
     ) -> Run:
+        repeat, k_val = self._validate_repeat_k(repeat, k)
         started_at = datetime.now(timezone.utc)
         run_id = str(uuid.uuid4())[:8]
         results: list[Result] = []
-        outcomes: dict[int, CaseOutcome] = {}
 
         # --- resolve builtin evaluators once per run ---
         # Entries in dataset.evaluators whose name matches a builtin factory
@@ -183,7 +263,11 @@ class Runner:
         worker_count = 1 if is_sequential else self.max_workers
         sem = asyncio.Semaphore(worker_count)
 
-        async def run_one(test) -> list[Result]:
+        def _note_skip(msg: str) -> None:
+            if msg not in run_skipped:
+                run_skipped.append(msg)
+
+        async def run_one(test, attempt_index: int) -> _AttemptRecord:
             async with sem:
                 # --- observability: pre-call ids ---
                 invocation_id = str(uuid.uuid4())
@@ -204,6 +288,7 @@ class Runner:
                     "invocation_id": invocation_id,
                     "run_id": run_id,
                     "test_id": test.id,
+                    "attempt_index": attempt_index,
                     "event_sink": invocation_sink,
                     "retrieval_context": test.retrieval_context,
                     "expected_output": test.expected_output,
@@ -274,9 +359,7 @@ class Runner:
                             cfg_dict.get("name", ""), cfg_dict, judge_ctx
                         )
                         if why is not None:
-                            run_skipped.append(
-                                f"{test.id} ({cfg_dict.get('name')}): {why}"
-                            )
+                            _note_skip(f"{test.id} ({cfg_dict.get('name')}): {why}")
                             continue
                         score = await run_judge(
                             instance, test.input, response, **judge_ctx
@@ -312,7 +395,7 @@ class Runner:
                     paired.append((cfg, score))
 
                 if not paired:
-                    run_skipped.append(f"{test.id}: no evaluator applied to this case")
+                    _note_skip(f"{test.id}: no evaluator applied to this case")
 
                 t1 = datetime.now(timezone.utc)
                 duration_ms = int((t1 - t0).total_seconds() * 1000)
@@ -335,6 +418,7 @@ class Runner:
                         mode=mode_val,
                         min_score=min_score,
                         duration_ms=duration_ms,
+                        attempt_index=attempt_index,
                     )
                     self.pm.hook.after_eval(test_id=test.id, score=score, context=run_ctx)
                     test_results.append(r)
@@ -360,7 +444,7 @@ class Runner:
                     run_skipped.append(f"{test.id}: all evaluators N/A")
 
                 case_scored = applicable_count > 0
-                outcomes[id(test)] = CaseOutcome(
+                attempt_outcome = CaseOutcome(
                     test_id=test.id,
                     category=category,
                     added=added,
@@ -406,6 +490,7 @@ class Runner:
                         response_artifact_id=resp_artifact_id,
                         provider=chat.provider if chat else None,
                         model=chat.model if chat else None,
+                        attempt_index=attempt_index,
                     )
                     artifacts = [req_artifact, resp_artifact]
                     if test.retrieval_context:
@@ -455,39 +540,71 @@ class Runner:
                     if tool_events:
                         self.storage.save_tool_calls(invocation_id, tool_events)
 
-                # --- per-case results: first result stands, upstream
-                # errors and cases no evaluator applied to are not recorded.
-                if isinstance(self.storage, CaseResultStore) and not target_error:
-                    case_rec = build_record(
-                        dataset=dataset.name,
-                        target_id=dataset.result_target_id,
-                        case=test.id,
-                        case_hash_hex=case_hash(test),
-                        results=test_results,
-                        run_id=run_id,
-                        at=started_at.isoformat(),
-                        provider=chat.provider if chat else None,
-                        model=chat.model if chat else None,
-                    )
-                    if case_rec is not None:
-                        self.storage.put_case_results([case_rec])
-
                 if on_test_done is not None:
                     on_test_done()
-                return test_results
+                return _AttemptRecord(
+                    results=test_results,
+                    outcome=attempt_outcome,
+                    target_error=target_error,
+                    chat=chat,
+                )
 
+        scored_tests = dataset.scored_tests()
+        attempts_by_case: list[list[_AttemptRecord]] = []
         if is_sequential:
-            for t in dataset.scored_tests():
-                batch = await run_one(t)
-                results.extend(batch)
+            for t in scored_tests:
+                case_recs: list[_AttemptRecord] = []
+                for attempt_index in range(repeat):
+                    rec = await run_one(t, attempt_index)
+                    case_recs.append(rec)
+                    results.extend(rec.results)
+                attempts_by_case.append(case_recs)
         else:
-            all_results = await asyncio.gather(*[run_one(t) for t in dataset.scored_tests()])
-            for batch in all_results:
-                results.extend(batch)
+            flat = await asyncio.gather(*[
+                run_one(t, attempt_index)
+                for t in scored_tests
+                for attempt_index in range(repeat)
+            ])
+            attempts_by_case = [
+                list(flat[i * repeat : (i + 1) * repeat])
+                for i in range(len(scored_tests))
+            ]
+            for rec in flat:
+                results.extend(rec.results)
+
+        cases, mean_p1, mean_pk, mean_ppk = self._aggregate_repeat_outcomes(
+            [[a.outcome for a in case_recs] for case_recs in attempts_by_case],
+            k=k_val,
+        )
+
+        # --- per-case results: one aggregate record per case; first result
+        # stands, all-upstream-error and unscored cases are not recorded.
+        if isinstance(self.storage, CaseResultStore):
+            for t, case_recs, outcome in zip(scored_tests, attempts_by_case, cases):
+                ok_attempts = [a for a in case_recs if not a.target_error and a.results]
+                if not ok_attempts:
+                    continue
+                agg_results = [r for a in ok_attempts for r in a.results]
+                first_chat = next(
+                    (a.chat for a in ok_attempts if a.chat is not None), None
+                )
+                case_rec = build_record(
+                    dataset=dataset.name,
+                    target_id=dataset.result_target_id,
+                    case=t.id,
+                    case_hash_hex=case_hash(t),
+                    results=agg_results,
+                    run_id=run_id,
+                    at=started_at.isoformat(),
+                    provider=first_chat.provider if first_chat else None,
+                    model=first_chat.model if first_chat else None,
+                    passed_override=outcome.passed,
+                )
+                if case_rec is not None:
+                    self.storage.put_case_results([case_rec])
 
         t_end = datetime.now(timezone.utc)
         passed = all(r.passed for r in results) if results else True
-        cases = [outcomes[id(t)] for t in dataset.scored_tests()]
         return Run(
             run_id=run_id,
             dataset=dataset.name,
@@ -499,4 +616,9 @@ class Runner:
             skipped=run_skipped,
             cases=cases,
             categories=category_scores(cases),
+            repeat=repeat,
+            k=k_val,
+            pass_at_1=mean_p1,
+            pass_at_k=mean_pk,
+            pass_pow_k=mean_ppk,
         )

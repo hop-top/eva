@@ -207,6 +207,16 @@ def run(
         help="Dataset mode: list the case ids that would run; no target call, "
         "nothing stored.",
     ),
+    repeat: int | None = typer.Option(
+        None, "--repeat",
+        help="Dataset mode: run each scored case N times (default: 1) and "
+        "report pass@1, pass@k, and pass^k.",
+    ),
+    k: int | None = typer.Option(
+        None, "--k",
+        help="Dataset mode: k for pass@k and pass^k (default: --repeat; "
+        "requires 1 <= k <= repeat).",
+    ),
 ):
     """Run evaluations.
 
@@ -262,6 +272,9 @@ def run(
                 "apply to dataset mode only"
             )
             raise typer.Exit(2)
+        if repeat is not None or k is not None:
+            console.print("[red]Error:[/red] --repeat/--k apply to dataset mode only")
+            raise typer.Exit(2)
         from cli.run_contract import run_contract_cli
 
         chosen_fmt = fmt or ("json" if not sys.stdout.isatty() else "text")
@@ -304,6 +317,19 @@ def run(
         raise typer.Exit(2)
     if limit is not None and limit < 1:
         console.print(f"[red]Error:[/red] --limit must be at least 1, got {limit}")
+        raise typer.Exit(2)
+
+    repeat_n = 1 if repeat is None else repeat
+    if repeat_n < 1:
+        console.print(f"[red]Error:[/red] --repeat must be at least 1, got {repeat_n}")
+        raise typer.Exit(2)
+    if k is not None and k < 1:
+        console.print(f"[red]Error:[/red] --k must be at least 1, got {k}")
+        raise typer.Exit(2)
+    if k is not None and k > repeat_n:
+        console.print(
+            f"[red]Error:[/red] --k ({k}) cannot exceed --repeat ({repeat_n})"
+        )
         raise typer.Exit(2)
 
     since_date = None
@@ -396,7 +422,7 @@ def run(
 
     try:
         if fmt == "json":
-            eva_run = asyncio.run(runner.execute(ds))
+            eva_run = asyncio.run(runner.execute(ds, repeat=repeat_n, k=k))
             if since_date is not None:
                 from core.categories import since_score
 
@@ -404,10 +430,10 @@ def run(
             print(eva_run.model_dump_json())
         else:
             if no_tui:
-                eva_run = asyncio.run(runner.execute(ds))
+                eva_run = asyncio.run(runner.execute(ds, repeat=repeat_n, k=k))
                 _print_plain(eva_run)
             else:
-                eva_run = _run_with_tui(runner, ds)
+                eva_run = _run_with_tui(runner, ds, repeat=repeat_n, k=k)
             from core.categories import format_figures
 
             for line in format_figures(eva_run.cases, since_date):
@@ -508,6 +534,21 @@ def _print_selection(ds, sel, missing_only, category, dry_run, fmt) -> None:
             print(f"  {i}")
 
 
+def _print_repeat_summary(eva_run) -> None:
+    """Print pass@1 / pass@k / pass^k summary lines when repeat > 1."""
+    from core.categories import format_repeat_summary
+    from rich.markup import escape
+
+    for line in format_repeat_summary(
+        eva_run.repeat,
+        eva_run.k,
+        eva_run.pass_at_1,
+        eva_run.pass_at_k,
+        eva_run.pass_pow_k,
+    ):
+        console.print(escape(line))
+
+
 def _print_plain(eva_run) -> None:
     """Plain-text result output (CI / --no-tui mode)."""
     from rich.markup import escape
@@ -517,14 +558,16 @@ def _print_plain(eva_run) -> None:
     for r in eva_run.results:
         icon = "[green]✓[/green]" if r.passed else "[red]✗[/red]"
         why = f" — {r.score.reason}" if not r.passed and r.score.reason else ""
+        sample = f"{r.test_id}[{r.attempt_index}]" if eva_run.repeat > 1 else r.test_id
         console.print(
             f"  {icon} "
-            + escape(f"{r.test_id} · {r.evaluator} ({r.duration_ms}ms){why}")
+            + escape(f"{sample} · {r.evaluator} ({r.duration_ms}ms){why}")
         )
     console.print(f"\nResults: {passed}/{total} Passed.  Run: {eva_run.run_id}")
+    _print_repeat_summary(eva_run)
 
 
-def _run_with_tui(runner, ds):
+def _run_with_tui(runner, ds, repeat: int = 1, k: int | None = None):
     """Execute runner with rich progress spinner and results table."""
     import asyncio
     from rich.progress import (
@@ -533,7 +576,7 @@ def _run_with_tui(runner, ds):
     from rich.markup import escape
     from rich.table import Table
 
-    total_tests = len(ds.scored_tests())
+    total_tests = len(ds.scored_tests()) * repeat
     progress = Progress(
         SpinnerColumn(),
         TextColumn("[progress.description]{task.description}"),
@@ -548,7 +591,12 @@ def _run_with_tui(runner, ds):
         )
 
         eva_run = asyncio.run(
-            runner.execute(ds, on_test_done=lambda: progress.advance(ptask))
+            runner.execute(
+                ds,
+                on_test_done=lambda: progress.advance(ptask),
+                repeat=repeat,
+                k=k,
+            )
         )
 
     table = Table(title="Evaluation Results", show_lines=False)
@@ -558,8 +606,9 @@ def _run_with_tui(runner, ds):
     table.add_column("Pass", justify="center")
     table.add_column("Reason")
     for r in eva_run.results:
+        sample = f"{r.test_id}[{r.attempt_index}]" if eva_run.repeat > 1 else r.test_id
         table.add_row(
-            r.test_id,
+            sample,
             r.evaluator,
             f"{r.score.value:.2f}",
             "[green]✓[/green]" if r.passed else "[red]✗[/red]",
@@ -574,6 +623,7 @@ def _run_with_tui(runner, ds):
         f"\n{status}  {n_passed}/{total} passed  ({eva_run.duration_ms}ms)  "
         f"Run: {eva_run.run_id}"
     )
+    _print_repeat_summary(eva_run)
     return eva_run
 
 
