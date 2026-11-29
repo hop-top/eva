@@ -10,6 +10,7 @@ from __future__ import annotations
 
 from typing import Any
 
+from core.evaluators.errors import JudgeAdapterRequired
 from core.models import Score
 
 # Judge evaluators (factories that need an llm_adapter) split by what they read
@@ -17,9 +18,9 @@ from core.models import Score
 # JUDGE_NEEDS with a precise reason instead of guessing inputs.
 JUDGE_PROMPT_ONLY = frozenset({
     "relevance", "hallucination", "tone", "task_completion", "safety",
-    "plan_quality", "geval", "rag:answer_relevancy", "rag:faithfulness",
-    "content:bias", "content:toxicity", "content:summarization",
-    "content:prompt_alignment",
+    "plan_quality", "geval", "criteria_judge", "rag:answer_relevancy",
+    "rag:faithfulness", "content:bias", "content:toxicity",
+    "content:summarization", "content:prompt_alignment",
 })
 # name -> (needed input, config key that supplies it, if any)
 JUDGE_NEEDS: dict[str, tuple[str, str | None]] = {
@@ -105,7 +106,9 @@ def build_judge(factory: Any, cfg: dict, llm_adapter: Any) -> tuple[Any | None, 
     """Build the judge evaluator: ``(evaluator, None)`` or ``(None, reason)``."""
     try:
         return factory(cfg, llm_adapter), None
-    except (KeyError, TypeError) as e:
+    except JudgeAdapterRequired:
+        raise
+    except (KeyError, TypeError, ValueError) as e:
         return None, f"invalid evaluator config ({e})"
 
 
