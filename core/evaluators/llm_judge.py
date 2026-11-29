@@ -497,6 +497,317 @@ class GEvalEvaluator:
         return parse_verdict(completion.content, evaluator_id=self.evaluator_id)
 
 
+def _validate_unit_score(value: Any, label: str) -> float:
+    if (
+        isinstance(value, bool)
+        or not isinstance(value, (int, float))
+        or not math.isfinite(float(value))
+        or not (0.0 <= float(value) <= 1.0)
+    ):
+        raise ValueError(f"{label} must be a finite number in [0.0, 1.0]; got {value!r}")
+    return float(value)
+
+
+def _format_conversation_history(history: Any) -> str:
+    if isinstance(history, str):
+        return history
+    if isinstance(history, list):
+        lines: list[str] = []
+        for turn in history:
+            if isinstance(turn, dict):
+                lines.append(f"{turn.get('role', 'unknown')}: {turn.get('content', '')}")
+            elif hasattr(turn, "role") and hasattr(turn, "content"):
+                lines.append(f"{turn.role}: {turn.content}")
+            else:
+                lines.append(str(turn))
+        return "\n".join(lines)
+    return str(history)
+
+
+def _parse_batch_verdict_item(item: dict[str, Any]) -> dict[str, Any] | None:
+    applicable = item.get("applicable", True)
+    if not isinstance(applicable, bool):
+        return None
+
+    raw_reasoning = item.get("reasoning", "")
+    if raw_reasoning is None:
+        reasoning = ""
+    elif isinstance(raw_reasoning, str):
+        reasoning = raw_reasoning.strip()
+    else:
+        return None
+
+    if applicable is False:
+        return {
+            "applicable": False,
+            "score": 1.0,
+            "reasoning": reasoning or "not applicable",
+        }
+
+    raw_score = item.get("score")
+    if (
+        not isinstance(raw_score, (int, float))
+        or isinstance(raw_score, bool)
+        or not math.isfinite(float(raw_score))
+    ):
+        return None
+
+    clamped = max(0.0, min(1.0, float(raw_score)))
+    return {
+        "applicable": True,
+        "score": clamped,
+        "reasoning": reasoning,
+    }
+
+
+def _summarize_failures(entries: list[dict[str, Any]], label: str) -> str:
+    parts = [
+        f"{entry['id']}: {entry['reasoning']}" if entry["reasoning"] else entry["id"]
+        for entry in entries
+    ]
+    return f"failed {label} criteria: {'; '.join(parts)}"
+
+
+class CriteriaJudgeEvaluator:
+    evaluator_id = "criteria_judge"
+
+    def __init__(
+        self,
+        llm_adapter: Any,
+        criteria: list[dict[str, Any]],
+        default_min_score: float = 0.5,
+        name: str = "criteria_judge",
+    ):
+        if not isinstance(name, str) or not name.strip():
+            raise ValueError(f"name must be a non-empty string; got {name!r}")
+        validated_default = _validate_unit_score(default_min_score, "default_min_score")
+        if not isinstance(criteria, list) or not criteria:
+            raise ValueError("criteria must be a non-empty list of criterion objects")
+
+        normalized: list[dict[str, Any]] = []
+        seen_ids: set[str] = set()
+        for idx, item in enumerate(criteria):
+            if not isinstance(item, dict):
+                raise ValueError(f"criteria[{idx}] must be a mapping; got {type(item).__name__}")
+            raw_id = item.get("id")
+            if not isinstance(raw_id, str) or not raw_id.strip():
+                raise ValueError(f"criteria[{idx}].id must be a non-empty string; got {raw_id!r}")
+            cid = raw_id.strip()
+            if cid in seen_ids:
+                raise ValueError(f"duplicate criterion id: {cid!r}")
+            seen_ids.add(cid)
+
+            raw_criterion = item.get("criterion")
+            if not isinstance(raw_criterion, str) or not raw_criterion.strip():
+                raise ValueError(
+                    f"criteria[{idx}].criterion must be a non-empty string; got {raw_criterion!r}"
+                )
+
+            required = item.get("required", True)
+            if not isinstance(required, bool):
+                raise ValueError(
+                    f"criteria[{idx}].required must be true or false; got {required!r}"
+                )
+
+            min_score = (
+                _validate_unit_score(item["min_score"], f"criteria[{idx}].min_score")
+                if "min_score" in item
+                else validated_default
+            )
+
+            normalized.append(
+                {
+                    "id": cid,
+                    "criterion": raw_criterion.strip(),
+                    "required": required,
+                    "min_score": min_score,
+                }
+            )
+
+        self.llm = llm_adapter
+        self.evaluator_id = name.strip()
+        self.default_min_score = validated_default
+        self.criteria = normalized
+
+    def _context_lines(self, context: dict[str, Any]) -> list[str]:
+        lines: list[str] = []
+        retrieval_context = context.get("retrieval_context")
+        if retrieval_context:
+            lines.append(f"Retrieval context: {retrieval_context}")
+        expected_output = context.get("expected_output")
+        if expected_output:
+            lines.append(f"Expected output: {expected_output}")
+        conversation_history = context.get("conversation_history")
+        if conversation_history:
+            lines.append(
+                f"Conversation history:\n{_format_conversation_history(conversation_history)}"
+            )
+        return lines
+
+    def _build_batched_prompt(self, prompt: str, response: str, context: dict[str, Any]) -> str:
+        sections = [
+            "Evaluate the response against every criterion listed below on a scale of 0.0 to 1.0.",
+            f"Prompt: {prompt}",
+            f"Response: {response}",
+            *self._context_lines(context),
+            "Criteria:\n" + "\n".join(f"- {c['id']}: {c['criterion']}" for c in self.criteria),
+            (
+                'Reply with JSON only: {"verdicts": [{"id": "<id>", '
+                '"reasoning": "<1-2 sentences>", "applicable": true|false, '
+                '"score": <0.0-1.0>}]}. '
+                'Include one verdict object for every criterion id listed above. '
+                'Set "applicable": false if a criterion does not apply.'
+            ),
+        ]
+        return "\n".join(sections)
+
+    def _build_single_prompt(
+        self, spec: dict[str, Any], prompt: str, response: str, context: dict[str, Any]
+    ) -> str:
+        sections = [
+            f"Evaluate the response on the following criterion ({spec['id']}): {spec['criterion']}",
+            "Scale: 0.0 to 1.0 (1.0 = fully meets criterion).",
+            f"Prompt: {prompt}",
+            f"Response: {response}",
+            *self._context_lines(context),
+            JSON_VERDICT_INSTRUCTION,
+        ]
+        return "\n".join(sections)
+
+    async def evaluate(self, prompt: str, response: str, **context: Any) -> Score:
+        base_meta = {"evaluator_id": self.evaluator_id}
+        batched_prompt = self._build_batched_prompt(prompt, response, context)
+        completion = await self.llm.complete([{"role": "user", "content": batched_prompt}])
+        raw = completion.content
+
+        if not isinstance(raw, str) or not raw.strip():
+            return _parse_error_score(raw if isinstance(raw, str) else "", base_meta)
+
+        obj = _extract_json_object(raw)
+        if obj is None or not isinstance(obj.get("verdicts"), list):
+            return _parse_error_score(raw, base_meta)
+
+        by_id_spec = {c["id"]: c for c in self.criteria}
+        verdicts: dict[str, dict[str, Any]] = {}
+        for item in obj["verdicts"]:
+            if not isinstance(item, dict):
+                continue
+            raw_id = item.get("id")
+            if not isinstance(raw_id, str):
+                continue
+            cid = raw_id.strip()
+            if cid not in by_id_spec or cid in verdicts:
+                continue
+            parsed = _parse_batch_verdict_item(item)
+            if parsed is not None:
+                verdicts[cid] = parsed
+
+        for spec in self.criteria:
+            cid = spec["id"]
+            if cid in verdicts:
+                continue
+            single_prompt = self._build_single_prompt(spec, prompt, response, context)
+            retry_completion = await self.llm.complete([{"role": "user", "content": single_prompt}])
+            retry_score = parse_verdict(retry_completion.content, evaluator_id=self.evaluator_id)
+            retry_meta = retry_score.metadata or {}
+            if retry_meta.get("parse_error") is True:
+                verdicts[cid] = {
+                    "applicable": True,
+                    "score": 0.0,
+                    "reasoning": "missing verdict from judge",
+                    "missing": True,
+                }
+            elif retry_meta.get("applicable") is False:
+                verdicts[cid] = {
+                    "applicable": False,
+                    "score": 1.0,
+                    "reasoning": retry_score.reason or "not applicable",
+                }
+            else:
+                verdicts[cid] = {
+                    "applicable": True,
+                    "score": max(0.0, min(1.0, float(retry_score.value))),
+                    "reasoning": retry_score.reason or "",
+                }
+
+        breakdown: list[dict[str, Any]] = []
+        for spec in self.criteria:
+            v = verdicts[spec["id"]]
+            if v.get("missing"):
+                breakdown.append(
+                    {
+                        "id": spec["id"],
+                        "applicable": True,
+                        "score": 0.0,
+                        "passed": False,
+                        "required": spec["required"],
+                        "reasoning": "missing verdict from judge",
+                    }
+                )
+            elif v["applicable"] is False:
+                breakdown.append(
+                    {
+                        "id": spec["id"],
+                        "applicable": False,
+                        "score": 1.0,
+                        "passed": True,
+                        "required": spec["required"],
+                        "reasoning": v["reasoning"],
+                    }
+                )
+            else:
+                breakdown.append(
+                    {
+                        "id": spec["id"],
+                        "applicable": True,
+                        "score": v["score"],
+                        "passed": v["score"] >= spec["min_score"],
+                        "required": spec["required"],
+                        "reasoning": v["reasoning"],
+                    }
+                )
+
+        applicable_entries = [entry for entry in breakdown if entry["applicable"]]
+        applicable_count = len(applicable_entries)
+        if applicable_count == 0:
+            return Score(
+                value=1.0,
+                reason="all criteria not applicable",
+                metadata={
+                    "evaluator_id": self.evaluator_id,
+                    "applicable": False,
+                    "criteria": breakdown,
+                },
+            )
+
+        failed_required = [
+            entry for entry in applicable_entries if entry["required"] and not entry["passed"]
+        ]
+        if failed_required:
+            return Score(
+                value=0.0,
+                reason=_summarize_failures(failed_required, "required"),
+                metadata={
+                    "evaluator_id": self.evaluator_id,
+                    "applicable": True,
+                    "criteria": breakdown,
+                },
+            )
+
+        passed_applicable = sum(1 for entry in applicable_entries if entry["passed"])
+        failed_optional = [entry for entry in applicable_entries if not entry["passed"]]
+        reason = _summarize_failures(failed_optional, "optional") if failed_optional else None
+        return Score(
+            value=passed_applicable / applicable_count,
+            reason=reason,
+            metadata={
+                "evaluator_id": self.evaluator_id,
+                "applicable": True,
+                "criteria": breakdown,
+            },
+        )
+
+
 class FaithfulnessEvaluator:
     evaluator_id = "faithfulness"
 
@@ -932,6 +1243,7 @@ __all__ = [
     "PlanAdherenceEvaluator",
     "PlanQualityEvaluator",
     "GEvalEvaluator",
+    "CriteriaJudgeEvaluator",
     "FaithfulnessEvaluator",
     "ContextualRecallEvaluator",
     "ContextualPrecisionEvaluator",
