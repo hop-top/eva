@@ -23,7 +23,16 @@ from pathlib import Path
 
 import yaml
 
-from core.dataset import EvaTestCase, case_hash, read_directory
+from core.dataset import (
+    EvaTestCase,
+    case_hash,
+    is_conversation_case,
+    is_conversation_dataset,
+    read_directory,
+)
+from core.models import ConversationTestCase
+
+AnyTestCase = EvaTestCase | ConversationTestCase
 
 LEDGER_VERSION = 1
 LEDGER_ALGORITHM = "sha256"
@@ -87,7 +96,7 @@ def write_ledger(path: Path, hashes: dict[str, str]) -> None:
     ledger_path(path).write_text(text)
 
 
-def read_source(path: Path) -> tuple[dict, list[EvaTestCase]]:
+def read_source(path: Path) -> tuple[dict, list[AnyTestCase]]:
     """Settings (everything but ``tests``) and cases; needs no target."""
     path = Path(path)
     if not path.exists():
@@ -97,22 +106,39 @@ def read_source(path: Path) -> tuple[dict, list[EvaTestCase]]:
     if path.suffix == ".jsonl":
         return read_directory_file(path)
     raw = yaml.safe_load(path.read_text()) or {}
-    tests = [EvaTestCase.model_validate(t) for t in raw.pop("tests", [])]
+    entries = raw.pop("tests", [])
+    case_cls = (
+        ConversationTestCase
+        if is_conversation_dataset(raw, entries)
+        else EvaTestCase
+    )
+    tests: list[AnyTestCase] = [case_cls.model_validate(t) for t in entries]
     return raw, tests
 
 
-def read_directory_file(path: Path) -> tuple[dict, list[EvaTestCase]]:
-    tests = []
+def read_directory_file(path: Path) -> tuple[dict, list[AnyTestCase]]:
+    rows = []
     for n, line in enumerate(path.read_text().splitlines(), 1):
         if line.strip():
             try:
-                tests.append(EvaTestCase.model_validate(json.loads(line)))
+                rows.append((n, json.loads(line)))
             except ValueError as e:
                 raise ValueError(f"{path.name}:{n}: {e}") from None
+    case_cls = (
+        ConversationTestCase
+        if any(is_conversation_case(obj) for _, obj in rows)
+        else EvaTestCase
+    )
+    tests: list[AnyTestCase] = []
+    for n, obj in rows:
+        try:
+            tests.append(case_cls.model_validate(obj))
+        except ValueError as e:
+            raise ValueError(f"{path.name}:{n}: {e}") from None
     return {}, tests
 
 
-def provenance_problems(case: EvaTestCase) -> list[Problem]:
+def provenance_problems(case: AnyTestCase) -> list[Problem]:
     out = []
     meta = case.metadata or {}
     for k in REQUIRED_PROVENANCE:
@@ -139,10 +165,10 @@ def provenance_problems(case: EvaTestCase) -> list[Problem]:
     return out
 
 
-def analyse(cases: list[EvaTestCase], ledger: dict[str, str]) -> CheckResult:
+def analyse(cases: list[AnyTestCase], ledger: dict[str, str]) -> CheckResult:
     """Every reason the dataset is not sound. Pure: no I/O."""
     res = CheckResult(cases=len(cases))
-    first: dict[str, EvaTestCase] = {}
+    first: dict[str, AnyTestCase] = {}
     for c in cases:
         if c.id in first:
             res.problems.append(Problem("collision", c.id, f"{c.id}: id used by more than one case"))
@@ -189,11 +215,18 @@ def analyse(cases: list[EvaTestCase], ledger: dict[str, str]) -> CheckResult:
     return res
 
 
-def _load(path: Path) -> tuple[list[EvaTestCase], dict[str, str]]:
+def _load_with_settings(
+    path: Path,
+) -> tuple[dict, list[AnyTestCase], dict[str, str]]:
     settings, cases = read_source(path)
     if not settings.get("append_only"):
         raise NotAppendOnly(f"{path}: not append-only (set append_only: true)")
-    return cases, read_ledger(path)
+    return settings, cases, read_ledger(path)
+
+
+def _load(path: Path) -> tuple[list[AnyTestCase], dict[str, str]]:
+    _, cases, ledger = _load_with_settings(path)
+    return cases, ledger
 
 
 def check(path: Path) -> CheckResult:
@@ -231,17 +264,25 @@ def add(
     path = Path(path)
     if not path.is_dir():
         raise ValueError("add works on directory datasets")
-    cases, ledger = _load(path)
+    settings, cases, ledger = _load_with_settings(path)
     base = analyse(cases, ledger)
     if base.problems:
         return [], [], base.problems
     have = {c.id: case_hash(c) for c in cases}
+    is_conv = bool(settings.get("conversation")) or any(
+        isinstance(c, ConversationTestCase) for c in cases
+    )
+    case_cls = (
+        ConversationTestCase
+        if (is_conv or (not cases and any(is_conversation_case(r) for r in raw_cases)))
+        else EvaTestCase
+    )
     fresh_raw: list[dict] = []
-    fresh: list[EvaTestCase] = []
+    fresh: list[AnyTestCase] = []
     added, skipped, problems = [], [], []
     for raw in raw_cases:
         try:
-            case = EvaTestCase.model_validate(raw)
+            case = case_cls.model_validate(raw)
         except ValueError as e:
             problems.append(Problem("invalid", raw.get("id") if isinstance(raw, dict) else None, str(e)))
             continue

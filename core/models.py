@@ -2,7 +2,7 @@
 from __future__ import annotations
 from datetime import datetime
 from typing import Literal, Optional
-from pydantic import BaseModel, ConfigDict, model_validator
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from core.categories import CaseOutcome, CategoryScore, SinceScore
 
@@ -252,12 +252,27 @@ class ContractVersion(BaseModel):
 # ---------------------------------------------------------------------------
 
 class Turn(BaseModel):
-    role: Literal["user", "assistant"]
+    role: Literal["system", "user", "assistant"]
     content: str
 
 
 class ConversationTestCase(BaseModel):
     id: str
-    turns: list[Turn]
+    turns: list[Turn] = []
     expected_output: str | None = None
+    retrieval_context: str | None = None
+    tools: list[dict] | None = None
+    tool_choice: str | dict | None = None
+    expected_tools: list[str] | None = None
+    expected_args: dict[str, dict] | None = None
+    persona: str | None = None
+    goal: str | None = None
+    max_turns: int = Field(default=8, ge=1)
+    supersedes: str | None = None
     metadata: dict = {}
+
+    @model_validator(mode="after")
+    def _tool_choice_needs_tools(self) -> "ConversationTestCase":
+        if self.tool_choice is not None and not self.tools:
+            raise ValueError("tool_choice requires tools")
+        return self
