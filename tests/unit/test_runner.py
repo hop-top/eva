@@ -1,6 +1,6 @@
 # tests/unit/test_runner.py
 import pytest
-from unittest.mock import AsyncMock, patch
+from unittest.mock import AsyncMock
 from core.runner import Runner
 from core.dataset import Dataset, EvaTestCase
 from core.models import Score
@@ -409,3 +409,151 @@ async def test_runner_concurrent_invocations_have_isolated_tool_events():
             f"{test_id} captured an event tagged for {evt.args['owner']!r} — "
             f"events leaked across concurrent invocations"
         )
+
+
+# ---------------------------------------------------------------------------
+# Async run_eval plugin hooks
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_runner_executes_async_run_eval_plugin_on_running_loop():
+    import asyncio as _asyncio
+    from core.plugins import make_manager
+
+    caller_loop = _asyncio.get_running_loop()
+    seen_loops: list[object] = []
+
+    class AsyncPlugin(EvaPlugin):
+        @EvaSpec.hook_impl
+        async def run_eval(self, response: str, context: dict) -> Score:
+            await _asyncio.sleep(0)
+            seen_loops.append(_asyncio.get_running_loop())
+            return Score(
+                value=1.0 if "ok" in response else 0.0,
+                reason="async ok",
+                metadata={"evaluator_id": "async_eval"},
+            )
+
+    pm = make_manager()
+    pm.register(AsyncPlugin())
+
+    async def fake_call(prompt: str, target: str) -> str:
+        return "ok response"
+
+    ds = Dataset(
+        name="async_hook_suite",
+        target="http://fake",
+        evaluators=[{"name": "async_eval", "mode": "binary"}],
+        tests=[EvaTestCase(id="t1", input="hello")],
+    )
+    run = await Runner(pm=pm, call_agent=fake_call).execute(ds)
+
+    assert run.passed is True
+    assert len(run.results) == 1
+    assert run.results[0].evaluator == "async_eval"
+    assert run.results[0].score.value == pytest.approx(1.0)
+    assert run.results[0].score.reason == "async ok"
+    assert seen_loops == [caller_loop]
+
+
+@pytest.mark.asyncio
+async def test_runner_async_plugin_awaits_criteria_judge_directly():
+    import json
+    from unittest.mock import MagicMock
+    from core.evaluators.llm_judge import CriteriaJudgeEvaluator
+    from core.plugins import make_manager
+
+    reply = json.dumps(
+        {
+            "verdicts": [
+                {"id": "custom_rule", "reasoning": "Followed rule.", "applicable": True, "score": 0.9}
+            ]
+        }
+    )
+    fake_llm = AsyncMock()
+    comp = MagicMock()
+    comp.content = reply
+    fake_llm.complete = AsyncMock(return_value=comp)
+
+    class AsyncCriteriaPlugin(EvaPlugin):
+        def __init__(self, llm):
+            self._judge = CriteriaJudgeEvaluator(llm_adapter=llm, name="wrapped_criteria")
+
+        @EvaSpec.hook_impl
+        async def run_eval(self, response: str, context: dict) -> Score:
+            return await self._judge.evaluate(
+                prompt=context["test"]["input"],
+                response=response,
+                metadata=context.get("metadata"),
+            )
+
+    pm = make_manager()
+    pm.register(AsyncCriteriaPlugin(fake_llm))
+
+    async def fake_call(prompt: str, target: str) -> str:
+        return "Paris is in France."
+
+    ds = Dataset(
+        name="async_criteria_plugin",
+        target="http://fake",
+        evaluators=[{"name": "wrapped_criteria", "mode": "threshold", "min_score": 0.7}],
+        tests=[
+            EvaTestCase(
+                id="t1",
+                input="Capital of France?",
+                metadata={"criteria": [{"id": "custom_rule", "criterion": "Mentions Paris"}]},
+            )
+        ],
+    )
+    run = await Runner(pm=pm, call_agent=fake_call).execute(ds)
+
+    assert fake_llm.complete.await_count == 1
+    assert run.passed is True
+    assert len(run.results) == 1
+    res = run.results[0]
+    assert res.evaluator == "wrapped_criteria"
+    assert res.score.value == pytest.approx(1.0)
+    assert [c["id"] for c in res.score.metadata["criteria"]] == ["custom_rule"]
+
+
+@pytest.mark.asyncio
+async def test_runner_mixed_sync_and_async_run_eval_plugins():
+    import asyncio as _asyncio
+    from core.plugins import make_manager
+
+    class SyncPlugin(EvaPlugin):
+        @EvaSpec.hook_impl
+        def run_eval(self, response: str, context: dict) -> Score:
+            return Score(value=1.0, reason="sync", metadata={"evaluator_id": "sync_check"})
+
+    class AsyncPlugin(EvaPlugin):
+        @EvaSpec.hook_impl
+        async def run_eval(self, response: str, context: dict) -> Score:
+            await _asyncio.sleep(0)
+            return Score(value=0.8, reason="async", metadata={"evaluator_id": "async_check"})
+
+    pm = make_manager()
+    pm.register(SyncPlugin())
+    pm.register(AsyncPlugin())
+
+    async def fake_call(prompt: str, target: str) -> str:
+        return "ok"
+
+    ds = Dataset(
+        name="mixed_plugins",
+        target="http://fake",
+        evaluators=[
+            {"name": "sync_check", "mode": "binary"},
+            {"name": "async_check", "mode": "threshold", "min_score": 0.75},
+        ],
+        tests=[EvaTestCase(id="t1", input="hi")],
+    )
+    run = await Runner(pm=pm, call_agent=fake_call).execute(ds)
+
+    assert run.passed is True
+    by_name = {r.evaluator: r for r in run.results}
+    assert set(by_name.keys()) == {"sync_check", "async_check"}
+    assert by_name["sync_check"].score.value == pytest.approx(1.0)
+    assert by_name["async_check"].score.value == pytest.approx(0.8)
+    assert by_name["async_check"].passed is True

@@ -13,7 +13,7 @@ Eva defines its plugin interface via **Hook Specifications** (hookspecs). To imp
 | Hook | Arguments | Description |
 |---|---|---|
 | `before_eval` | `test_id`, `context` | Runs before an evaluator is executed. |
-| `run_eval` | `response`, `context` | **Main hook**. Runs the evaluator. Must return a `Score`. |
+| `run_eval` | `response`, `context` | **Main hook**. Runs the evaluator. May be sync (`def`) or async (`async def`), returning a `Score` (or `Awaitable[Score]`). |
 | `after_eval` | `test_id`, `score`, `context` | Runs after an evaluator completes. |
 
 ---
@@ -42,6 +42,36 @@ class LengthEvaluator(EvaPlugin):
         return Score(
             value=0.0, 
             reason=f"Response length {len(response)} exceeds max {max_length}"
+        )
+```
+
+### Async `run_eval` Hooks
+
+`run_eval` implementations may be `async def`. `Runner.execute()` and `Runner.execute_conversation()` detect awaitable hook results and `await` them directly on the active event loop — no `asyncio.run()` or worker threads required. Synchronous and asynchronous plugins can be registered on the same `PluginManager`.
+
+```python
+# eva_plugins.py
+from core.evaluators.llm_judge import CriteriaJudgeEvaluator
+from core.llm import build_llm_adapter
+from core.models import Score
+from core.plugins import EvaPlugin, EvaSpec
+
+
+class DomainRubricPlugin(EvaPlugin):
+    """Wraps an async LLM judge directly inside an async run_eval hook."""
+
+    def __init__(self) -> None:
+        self._judge = CriteriaJudgeEvaluator(
+            llm_adapter=build_llm_adapter(),
+            name="domain_rubric",
+        )
+
+    @EvaSpec.hook_impl
+    async def run_eval(self, response: str, context: dict) -> Score:
+        return await self._judge.evaluate(
+            prompt=context["test"]["input"],
+            response=response,
+            metadata=context.get("metadata"),
         )
 ```
 
