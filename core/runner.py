@@ -134,7 +134,10 @@ class Runner:
         None when the model is not in the pricing table.
         """
         if chat is not None:
-            provider, model = chat.provider, chat.model
+            if chat.provider is None and not chat.usage:
+                return None
+            model = chat.model
+            provider = chat.provider or provider_of(None, model)
             usage, latency_ms = chat.usage, chat.latency_ms
         else:
             found = (
@@ -421,9 +424,12 @@ class Runner:
                         )
                 except TargetError as e:
                     raw_response, target_error = "", str(e)
+                retrieval_context = test.retrieval_context
                 if isinstance(raw_response, ChatResult):
                     chat = raw_response
                     response = chat.text
+                    if chat.retrieval_context is not None:
+                        retrieval_context = chat.retrieval_context
                 else:
                     response = raw_response
                 if chat is not None:
@@ -439,6 +445,7 @@ class Runner:
                 eval_ctx = {
                     "test": test.model_dump(),
                     **run_ctx,
+                    "retrieval_context": retrieval_context,
                     "tool_events": run_ctx.get(
                         "tool_events", list(invocation_sink.events)
                     ),
@@ -616,15 +623,15 @@ class Runner:
                         attempt_index=attempt_index,
                     )
                     artifacts = [req_artifact, resp_artifact]
-                    if test.retrieval_context:
+                    if retrieval_context:
                         retrieval_id = str(uuid.uuid4())
                         artifacts.append(Artifact(
                             artifact_id=retrieval_id,
                             kind="retrieval",
                             content_type="text/plain",
                             storage_backend="inline",
-                            text_content=test.retrieval_context,
-                            size_bytes=len(test.retrieval_context.encode()),
+                            text_content=retrieval_context,
+                            size_bytes=len(retrieval_context.encode()),
                             created_at=t0,
                         ))
                         invocation.retrieval_artifact_id = retrieval_id
