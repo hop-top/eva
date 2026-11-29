@@ -31,9 +31,11 @@ from core.evaluators.judge_support import (
     run_judge_with_usage,
 )
 from core.events import EventSink, NullEventSink
+from core.llm import JudgeConfigError
 from core.models import (
     Artifact, ConversationTestCase, EvaluatorResult, Invocation, Result, Run, Score, UsageRecord,
 )
+from core.user_simulator import DEFAULT_PERSONA, UserSimulator
 
 try:
     from core.otel import NoopOtelAdapter
@@ -715,6 +717,15 @@ class Runner:
         k: int | None = None,
     ) -> Run:
         repeat, k_val = self._validate_repeat_k(repeat, k)
+        scored_tests = dataset.scored_tests()
+        if (
+            any(bool(t.goal and t.goal.strip()) for t in scored_tests)
+            and self.llm_adapter is None
+        ):
+            raise JudgeConfigError(
+                "goal-driven multi-turn cases require a configured judge/simulator model "
+                "(EVA_JUDGE_MODEL or judge.model)"
+            )
         started_at = datetime.now(timezone.utc)
         run_id = str(uuid.uuid4())[:8]
         results: list[Result] = []
@@ -759,6 +770,7 @@ class Runner:
                     "expected_tools": test.expected_tools,
                     "expected_args": test.expected_args,
                     "persona": test.persona,
+                    "goal": test.goal,
                     "metadata": test.metadata,
                 }
                 self.pm.hook.before_eval(test_id=test.id, context=run_ctx)
@@ -769,22 +781,23 @@ class Runner:
                 last_response = ""
                 retrieval_context = test.retrieval_context
                 agent_usage_records: list[UsageRecord] = []
+                sim_usage_records: list[UsageRecord] = []
                 judge_usage_records: list[UsageRecord] = []
                 last_chat: ChatResult | None = None
                 target_error: str | None = None
+                sim_error: str | None = None
                 tool_step_index = 0
                 paired: list[tuple[dict, Score, int | None]] = []
 
-                for turn in test.turns:
-                    if turn.role in ("system", "assistant"):
-                        history.append({"role": turn.role, "content": turn.content})
-                        continue
+                async def _run_user_turn(user_msg: str) -> bool:
+                    nonlocal last_prompt, last_response, retrieval_context
+                    nonlocal last_chat, target_error, tool_step_index, live_turn_index
 
-                    history.append({"role": "user", "content": turn.content})
-                    last_prompt = turn.content
+                    history.append({"role": "user", "content": user_msg})
+                    last_prompt = user_msg
                     try:
                         raw_response = await self._call_agent_turn(
-                            turn.content,
+                            user_msg,
                             dataset.target,
                             messages=list(history),
                             tools=test.tools,
@@ -792,7 +805,7 @@ class Runner:
                         )
                     except TargetError as e:
                         target_error = str(e)
-                        break
+                        return False
 
                     turn_chat: ChatResult | None = None
                     if isinstance(raw_response, ChatResult):
@@ -842,7 +855,7 @@ class Runner:
                             continue
                         score, judge_usage = await run_judge_with_usage(
                             instance,
-                            turn.content,
+                            user_msg,
                             reply_text,
                             invocation_id=invocation_id,
                             **judge_ctx,
@@ -853,6 +866,42 @@ class Runner:
                         paired.append((cfg_dict, score, live_turn_index))
 
                     live_turn_index += 1
+                    return True
+
+                if test.goal and test.goal.strip():
+                    for turn in test.turns:
+                        history.append({"role": turn.role, "content": turn.content})
+                        if turn.role == "user":
+                            last_prompt = turn.content
+                        elif turn.role == "assistant":
+                            last_response = turn.content
+                    persona = test.persona or DEFAULT_PERSONA
+                    simulator = UserSimulator(self.llm_adapter)
+                    for _ in range(test.max_turns):
+                        try:
+                            user_msg, sim_usage = await simulator.next_turn(
+                                persona,
+                                test.goal,
+                                list(history),
+                                invocation_id=invocation_id,
+                            )
+                        except Exception as e:
+                            msg = (str(e).strip().splitlines() or [""])[0]
+                            sim_error = f"{type(e).__name__}: {msg}".rstrip(": ")
+                            break
+                        if sim_usage is not None:
+                            sim_usage_records.append(sim_usage)
+                        if user_msg is None:
+                            break
+                        if not await _run_user_turn(user_msg):
+                            break
+                else:
+                    for turn in test.turns:
+                        if turn.role in ("system", "assistant"):
+                            history.append({"role": turn.role, "content": turn.content})
+                            continue
+                        if not await _run_user_turn(turn.content):
+                            break
 
                 eval_ctx = {
                     "test": test.model_dump(),
@@ -871,6 +920,13 @@ class Runner:
                         None,
                     ))
                     plugin_scores: list[Score] = []
+                elif sim_error:
+                    paired.append((
+                        {"name": "user_simulator", "mode": "binary"},
+                        Score(value=0.0, reason=f"user simulator error: {sim_error}"),
+                        None,
+                    ))
+                    plugin_scores = []
                 else:
                     for cfg_dict, instance in conv_specs:
                         ev_name = cfg_dict.get("name", "")
@@ -1001,10 +1057,14 @@ class Runner:
                 )
 
                 if self.storage is not None:
-                    req_json = json.dumps(
-                        {"turns": [t.model_dump() for t in test.turns]},
-                        ensure_ascii=False,
-                    )
+                    req_payload: dict[str, Any] = {
+                        "turns": [t.model_dump() for t in test.turns],
+                    }
+                    if test.goal:
+                        req_payload["goal"] = test.goal
+                        req_payload["persona"] = test.persona or DEFAULT_PERSONA
+                        req_payload["max_turns"] = test.max_turns
+                    req_json = json.dumps(req_payload, ensure_ascii=False)
                     req_artifact = Artifact(
                         artifact_id=req_artifact_id,
                         kind="request",
@@ -1073,6 +1133,8 @@ class Runner:
                         meta["added"] = added
                     if target_error:
                         meta["error"] = target_error
+                    elif sim_error:
+                        meta["error"] = sim_error
                     if last_chat is not None:
                         meta["finish_reason"] = last_chat.finish_reason
                         meta["latency_ms"] = last_chat.latency_ms
@@ -1093,6 +1155,8 @@ class Runner:
                     self.storage.save_invocation(invocation, ev_results, artifacts)
                     for agent_usage_row in agent_usage_records:
                         self.storage.save_usage_record(agent_usage_row)
+                    for sim_usage_row in sim_usage_records:
+                        self.storage.save_usage_record(sim_usage_row)
                     for judge_usage_row in judge_usage_records:
                         self.storage.save_usage_record(judge_usage_row)
                     tool_events = invocation_sink.drain()
@@ -1108,7 +1172,6 @@ class Runner:
                     chat=last_chat,
                 )
 
-        scored_tests = dataset.scored_tests()
         attempts_by_case: list[list[_AttemptRecord]] = []
         if is_sequential:
             for t in scored_tests:

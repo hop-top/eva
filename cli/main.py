@@ -302,7 +302,7 @@ def run(
     from core.config import find_and_load_config
     from core.dataset import load_dataset
     from core.evaluators.errors import EvaluatorConfigError
-    from core.llm import build_llm_adapter
+    from core.llm import JudgeConfigError, build_llm_adapter
     from rich.markup import escape
     from core.loader import build_manager
     from core.runner import Runner
@@ -438,8 +438,8 @@ def run(
 
             for line in format_figures(eva_run.cases, since_date):
                 console.print(escape(line))
-    except EvaluatorConfigError as e:
-        # Raised while evaluators are resolved, before any target call.
+    except (EvaluatorConfigError, JudgeConfigError) as e:
+        # Raised before any target call (evaluator config or missing judge/simulator model).
         console.print(f"[red]Error:[/red] {escape(str(e))}")
         raise typer.Exit(2)
 
