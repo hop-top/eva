@@ -741,7 +741,7 @@ and attaches per-criterion verdicts under `score.metadata["criteria"]`.
 
 | Property | Type | Required | Description |
 |---|---|---|---|
-| `criteria` | `list[object]` | **Yes** | Non-empty list of `{id, criterion, required?, min_score?}` items (unique `id`s; `required` defaults to `true`). |
+| `criteria` | `list[object]` | Contract/Gateway | Non-empty list of `{id, criterion, required?, min_score?}` items (unique `id`s; `required` defaults to `true`). Optional in dataset mode when test cases provide `metadata.criteria` (per-case criteria override static `criteria`; cases without either are skipped with `needs criteria`). |
 | `default_min_score` | `float` | No | Default per-criterion threshold in `[0.0, 1.0]`. Default `0.5`. |
 | `name` | `string` | No | Evaluator label reported in results. Default `criteria_judge`. |
 

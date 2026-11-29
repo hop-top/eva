@@ -957,3 +957,88 @@ def test_cli_run_conversation_dataset_plain_json_repeat_and_missing(
     assert payload["pass_at_k"] == pytest.approx(1.0)
     assert payload["pass_pow_k"] == pytest.approx(1.0)
     assert len(payload["results"]) == 2
+
+
+@pytest.mark.asyncio
+async def test_conversation_runner_executes_async_and_sync_run_eval_plugins():
+    import asyncio as _asyncio
+    from unittest.mock import AsyncMock, MagicMock
+    from core.evaluators.llm_judge import CriteriaJudgeEvaluator
+
+    caller_loop = _asyncio.get_running_loop()
+    seen_loops: list[object] = []
+
+    reply = json.dumps(
+        {
+            "verdicts": [
+                {"id": "conv_rule", "reasoning": "Consistent.", "applicable": True, "score": 0.9}
+            ]
+        }
+    )
+    fake_llm = AsyncMock()
+    comp = MagicMock()
+    comp.content = reply
+    fake_llm.complete = AsyncMock(return_value=comp)
+
+    class SyncConvPlugin(EvaPlugin):
+        @EvaSpec.hook_impl
+        def run_eval(self, response: str, context: dict) -> Score:
+            return Score(
+                value=1.0 if len(context["conversation_history"]) == 4 else 0.0,
+                metadata={"evaluator_id": "sync_conv"},
+            )
+
+    class AsyncConvCriteriaPlugin(EvaPlugin):
+        def __init__(self, llm):
+            self._judge = CriteriaJudgeEvaluator(llm_adapter=llm, name="async_conv_criteria")
+
+        @EvaSpec.hook_impl
+        async def run_eval(self, response: str, context: dict) -> Score:
+            seen_loops.append(_asyncio.get_running_loop())
+            return await self._judge.evaluate(
+                prompt="final turn",
+                response=response,
+                conversation_history=context["conversation_history"],
+                metadata=context.get("metadata"),
+            )
+
+    async def fake_agent(prompt: str, target: str, messages=None) -> str:
+        return f"reply:{prompt}"
+
+    pm = make_manager()
+    pm.register(SyncConvPlugin())
+    pm.register(AsyncConvCriteriaPlugin(fake_llm))
+
+    ds = ConversationDataset(
+        name="conv-async-plugins",
+        target="http://fake/agent",
+        evaluators=[
+            {"name": "sync_conv", "mode": "binary"},
+            {"name": "async_conv_criteria", "mode": "threshold", "min_score": 0.7},
+        ],
+        tests=[
+            ConversationTestCase(
+                id="c1",
+                turns=[
+                    Turn(role="user", content="Hi"),
+                    Turn(role="user", content="Bye"),
+                ],
+                metadata={
+                    "criteria": [{"id": "conv_rule", "criterion": "Replies politely across turns"}]
+                },
+            )
+        ],
+    )
+
+    run = await Runner(pm=pm, call_agent=fake_agent, concurrency="sequential").execute(ds)
+
+    assert run.passed is True
+    assert seen_loops == [caller_loop]
+    assert fake_llm.complete.await_count == 1
+    by_name = {r.evaluator: r for r in run.results}
+    assert set(by_name.keys()) == {"sync_conv", "async_conv_criteria"}
+    assert by_name["sync_conv"].score.value == pytest.approx(1.0)
+    assert by_name["async_conv_criteria"].score.value == pytest.approx(1.0)
+    assert [c["id"] for c in by_name["async_conv_criteria"].score.metadata["criteria"]] == [
+        "conv_rule"
+    ]

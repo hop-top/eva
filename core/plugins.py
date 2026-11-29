@@ -1,4 +1,6 @@
 # core/plugins.py
+from typing import Awaitable
+
 import pluggy
 from core.models import Score
 
@@ -14,8 +16,8 @@ class EvaSpec:
         """Called before running an evaluator."""
 
     @hookspec
-    def run_eval(self, response: str, context: dict) -> Score:
-        """Run an evaluator. Returns a Score."""
+    def run_eval(self, response: str, context: dict) -> Score | Awaitable[Score]:
+        """Run an evaluator. Plugins may define ``def run_eval`` or ``async def run_eval``."""
 
     @hookspec
     def after_eval(self, test_id: str, score: Score, context: dict) -> None:

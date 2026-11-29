@@ -25,7 +25,7 @@ from core.models import Score, UsageRecord
 # JUDGE_NEEDS with a precise reason instead of guessing inputs.
 JUDGE_PROMPT_ONLY = frozenset({
     "relevance", "hallucination", "tone", "task_completion", "safety",
-    "plan_quality", "geval", "criteria_judge", "rag:answer_relevancy",
+    "plan_quality", "geval", "rag:answer_relevancy",
     "rag:faithfulness", "content:bias", "content:toxicity",
     "content:summarization", "content:prompt_alignment",
 })
@@ -52,6 +52,7 @@ JUDGE_NEEDS: dict[str, tuple[str, str | None]] = {
     "rag:contextual_recall": ("retrieval context", None),
     "ragas": ("retrieval context", None),
     "content:goal_accuracy": ("expected output", "expected_output"),
+    "criteria_judge": ("criteria", "criteria"),
     "knowledge_retention": ("conversation history", None),
     "conversation_completeness": ("conversation history", None),
     "turn_relevancy": ("conversation history", None),
@@ -66,12 +67,23 @@ _NEED_CONTEXT_KEY: dict[str, str] = {
     "planned steps": "planned_steps",
     "retrieval context": "retrieval_context",
     "expected output": "expected_output",
+    "criteria": "criteria",
     "conversation history": "conversation_history",
 }
 
 _EXTRA_CASE_NEEDS: dict[str, tuple[tuple[str, str, str | None], ...]] = {
     "rag:contextual_recall": (("expected output", "expected_output", "expected_output"),),
 }
+
+
+def _has_context_input(context: dict, ctx_key: str) -> bool:
+    if context.get(ctx_key):
+        return True
+    if ctx_key == "criteria":
+        metadata = context.get("metadata")
+        if isinstance(metadata, dict) and metadata.get("criteria"):
+            return True
+    return False
 
 
 def case_missing_input_reason(
@@ -83,10 +95,10 @@ def case_missing_input_reason(
         return None
     label, cfg_key = need
     ctx_key = _NEED_CONTEXT_KEY[label]
-    if not ((cfg_key and cfg.get(cfg_key)) or context.get(ctx_key)):
+    if not ((cfg_key and cfg.get(cfg_key)) or _has_context_input(context, ctx_key)):
         return f"needs {label}"
     for extra_label, extra_ctx_key, extra_cfg_key in _EXTRA_CASE_NEEDS.get(name, ()):
-        if not ((extra_cfg_key and cfg.get(extra_cfg_key)) or context.get(extra_ctx_key)):
+        if not ((extra_cfg_key and cfg.get(extra_cfg_key)) or _has_context_input(context, extra_ctx_key)):
             return f"needs {extra_label}"
     return None
 

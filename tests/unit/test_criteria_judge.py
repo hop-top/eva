@@ -16,9 +16,12 @@ from core.evaluators.errors import (
     build_evaluator,
 )
 from core.evaluators.judge_support import (
+    JUDGE_NEEDS,
     JUDGE_PROMPT_ONLY,
     build_judge,
+    case_missing_input_reason,
     judge_skip_reason,
+    missing_input_reason,
     run_judge,
 )
 from core.models import Score
@@ -382,7 +385,8 @@ def test_invalid_default_min_score_raises_value_error():
 
 def test_builtin_factory_registry_and_judge_support_registration():
     assert "criteria_judge" in BUILTIN_EVALUATOR_FACTORIES
-    assert "criteria_judge" in JUDGE_PROMPT_ONLY
+    assert "criteria_judge" not in JUDGE_PROMPT_ONLY
+    assert JUDGE_NEEDS["criteria_judge"] == ("criteria", "criteria")
     assert EVALUATOR_REGISTRY["criteria_judge"] is CriteriaJudgeEvaluator
     assert "CriteriaJudgeEvaluator" in llm_judge_mod.__all__
     assert "CriteriaJudgeEvaluator" in evaluators_pkg.__all__
@@ -396,8 +400,9 @@ def test_builtin_factory_registry_and_judge_support_registration():
         factory({"criteria": "c"}, None)
 
     adapter = _mock_llm()
-    with pytest.raises(EvaluatorConfigError, match="criteria"):
-        build_evaluator("criteria_judge", factory, {}, adapter)
+    ev_no_static = build_evaluator("criteria_judge", factory, {}, adapter)
+    assert isinstance(ev_no_static, CriteriaJudgeEvaluator)
+    assert ev_no_static.criteria == []
 
     ev = build_evaluator(
         "criteria_judge",
@@ -411,7 +416,14 @@ def test_builtin_factory_registry_and_judge_support_registration():
     try:
         factory({}, None)
     except ValueError as err:
-        assert judge_skip_reason("criteria_judge", {}, err, adapter, "the gateway") is None
+        why_missing = judge_skip_reason("criteria_judge", {}, err, adapter, "the gateway")
+        assert why_missing == "needs criteria: set `criteria` in the contract, or use dataset mode"
+        assert (
+            judge_skip_reason(
+                "criteria_judge", {"criteria": THREE_CRITERIA}, err, adapter, "the gateway"
+            )
+            is None
+        )
         assert judge_skip_reason("criteria_judge", {}, err, None, "the gateway") is not None
 
 
@@ -513,4 +525,314 @@ def test_contract_mode_executes_criteria_judge(tmp_path):
     assert len(report.outcomes) == 1
     assert report.outcomes[0].name == "criteria_judge"
     assert report.outcomes[0].score == pytest.approx(1.0)
+
+
+# ---------------------------------------------------------------------------
+# Per-case criteria (metadata.criteria / context criteria) & gating
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_per_case_criteria_via_context_and_metadata_without_static():
+    c1 = [{"id": "mentions_paris", "criterion": "Mentions Paris", "required": True}]
+    c2 = [{"id": "mentions_rome", "criterion": "Mentions Rome", "required": True}]
+    reply1 = json.dumps(
+        {"verdicts": [{"id": "mentions_paris", "reasoning": "Yes.", "applicable": True, "score": 0.95}]}
+    )
+    reply2 = json.dumps(
+        {"verdicts": [{"id": "mentions_rome", "reasoning": "Yes.", "applicable": True, "score": 0.85}]}
+    )
+    llm = _mock_llm(reply1, reply2)
+    ev = CriteriaJudgeEvaluator(llm_adapter=llm)
+    assert ev.criteria == []
+
+    score1 = await ev.evaluate(prompt="Capital of France?", response="Paris.", criteria=c1)
+    assert score1.value == pytest.approx(1.0)
+    assert [c["id"] for c in score1.metadata["criteria"]] == ["mentions_paris"]
+    assert "Mentions Paris" in llm.complete.await_args_list[0].args[0][0]["content"]
+
+    score2 = await ev.evaluate(
+        prompt="Capital of Italy?", response="Rome.", metadata={"criteria": c2}
+    )
+    assert score2.value == pytest.approx(1.0)
+    assert [c["id"] for c in score2.metadata["criteria"]] == ["mentions_rome"]
+    assert "Mentions Rome" in llm.complete.await_args_list[1].args[0][0]["content"]
+    assert ev.criteria == []
+
+    with pytest.raises(ValueError, match="criteria"):
+        await ev.evaluate(prompt="q", response="r")
+
+    with pytest.raises(ValueError):
+        await ev.evaluate(prompt="q", response="r", metadata={"criteria": []})
+
+
+@pytest.mark.asyncio
+async def test_per_case_criteria_overrides_static_criteria():
+    override = [{"id": "tokyo", "criterion": "Mentions Tokyo", "required": True}]
+    reply_override = json.dumps(
+        {"verdicts": [{"id": "tokyo", "reasoning": "Mentions Tokyo.", "applicable": True, "score": 0.9}]}
+    )
+    reply_static = json.dumps(
+        {
+            "verdicts": [
+                {"id": "accuracy", "reasoning": "Accurate.", "applicable": True, "score": 0.9},
+                {"id": "tone", "reasoning": "Polite.", "applicable": True, "score": 0.9},
+                {"id": "concise", "reasoning": "Brief.", "applicable": True, "score": 0.9},
+            ]
+        }
+    )
+    llm = _mock_llm(reply_override, reply_static)
+    ev = CriteriaJudgeEvaluator(llm_adapter=llm, criteria=THREE_CRITERIA)
+
+    s_override = await ev.evaluate(
+        prompt="Capital of Japan?",
+        response="Tokyo.",
+        metadata={"criteria": override},
+    )
+    assert [c["id"] for c in s_override.metadata["criteria"]] == ["tokyo"]
+    prompt_override = llm.complete.await_args_list[0].args[0][0]["content"]
+    assert "Mentions Tokyo" in prompt_override
+    assert "accuracy" not in prompt_override
+
+    s_static = await ev.evaluate(prompt="Capital of France?", response="Paris.")
+    assert [c["id"] for c in s_static.metadata["criteria"]] == ["accuracy", "tone", "concise"]
+
+
+def test_case_missing_input_reason_and_missing_input_reason_for_criteria_judge():
+    assert case_missing_input_reason("criteria_judge", {}, {}) == "needs criteria"
+    assert case_missing_input_reason("criteria_judge", {}, {"metadata": {}}) == "needs criteria"
+    assert (
+        case_missing_input_reason("criteria_judge", {}, {"metadata": {"criteria": []}})
+        == "needs criteria"
+    )
+    assert case_missing_input_reason("criteria_judge", {"criteria": THREE_CRITERIA}, {}) is None
+    assert case_missing_input_reason("criteria_judge", {}, {"criteria": THREE_CRITERIA}) is None
+    assert (
+        case_missing_input_reason(
+            "criteria_judge", {}, {"metadata": {"criteria": THREE_CRITERIA}}
+        )
+        is None
+    )
+    assert (
+        missing_input_reason("criteria_judge", {}, "a contract run")
+        == "needs criteria: set `criteria` in the contract, or use dataset mode"
+    )
+    assert missing_input_reason("criteria_judge", {"criteria": THREE_CRITERIA}, "a contract run") is None
+
+
+@pytest.mark.asyncio
+async def test_dataset_runner_per_case_criteria_and_skips_cases_without_criteria():
+    from core.dataset import Dataset, EvaTestCase
+    from core.plugins import make_manager
+    from core.runner import Runner
+
+    prompts_seen: list[str] = []
+
+    class SmartJudge:
+        async def complete(self, messages):
+            content = messages[0]["content"]
+            prompts_seen.append(content)
+            verdicts = []
+            if "check_paris" in content:
+                verdicts.append(
+                    {"id": "check_paris", "reasoning": "Mentions Paris.", "applicable": True, "score": 0.9}
+                )
+            if "check_rome" in content:
+                verdicts.append(
+                    {"id": "check_rome", "reasoning": "Wrong city.", "applicable": True, "score": 0.1}
+                )
+            comp = MagicMock()
+            comp.content = json.dumps({"verdicts": verdicts})
+            return comp
+
+    async def fake_agent(prompt: str, target: str) -> str:
+        return f"answer to {prompt}"
+
+    ds = Dataset(
+        name="per-case-criteria-ds",
+        target="http://fake/agent",
+        evaluators=[{"name": "criteria_judge", "mode": "threshold", "min_score": 0.5}],
+        tests=[
+            EvaTestCase(
+                id="t1",
+                input="Capital of France?",
+                metadata={"criteria": [{"id": "check_paris", "criterion": "Mentions Paris"}]},
+            ),
+            EvaTestCase(
+                id="t2",
+                input="Capital of Italy?",
+                metadata={"criteria": [{"id": "check_rome", "criterion": "Mentions Rome"}]},
+            ),
+            EvaTestCase(id="t3", input="No criteria case", metadata={}),
+        ],
+    )
+    run = await Runner(
+        pm=make_manager(), call_agent=fake_agent, llm_adapter=SmartJudge(), concurrency="parallel"
+    ).execute(ds)
+
+    assert len(prompts_seen) == 2
+    by_test = {r.test_id: r for r in run.results}
+    assert set(by_test.keys()) == {"t1", "t2"}
+    assert by_test["t1"].passed is True
+    assert [c["id"] for c in by_test["t1"].score.metadata["criteria"]] == ["check_paris"]
+    assert by_test["t2"].passed is False
+    assert [c["id"] for c in by_test["t2"].score.metadata["criteria"]] == ["check_rome"]
+    assert "t3 (criteria_judge): needs criteria" in run.skipped
+
+
+@pytest.mark.asyncio
+async def test_dataset_runner_per_case_criteria_override_with_static_fallback():
+    from core.dataset import Dataset, EvaTestCase
+    from core.plugins import make_manager
+    from core.runner import Runner
+
+    class SmartJudge:
+        async def complete(self, messages):
+            content = messages[0]["content"]
+            verdicts = []
+            if "case_override" in content:
+                verdicts.append(
+                    {"id": "case_override", "reasoning": "Override met.", "applicable": True, "score": 1.0}
+                )
+            else:
+                verdicts.append(
+                    {"id": "static_crit", "reasoning": "Static met.", "applicable": True, "score": 0.8}
+                )
+            comp = MagicMock()
+            comp.content = json.dumps({"verdicts": verdicts})
+            return comp
+
+    async def fake_agent(prompt: str, target: str) -> str:
+        return "ok"
+
+    ds = Dataset(
+        name="override-ds",
+        target="http://fake/agent",
+        evaluators=[
+            {
+                "name": "criteria_judge",
+                "mode": "threshold",
+                "min_score": 0.5,
+                "criteria": [{"id": "static_crit", "criterion": "Static rule"}],
+            }
+        ],
+        tests=[
+            EvaTestCase(
+                id="t_override",
+                input="q1",
+                metadata={"criteria": [{"id": "case_override", "criterion": "Per-case rule"}]},
+            ),
+            EvaTestCase(id="t_static", input="q2"),
+        ],
+    )
+    run = await Runner(
+        pm=make_manager(), call_agent=fake_agent, llm_adapter=SmartJudge()
+    ).execute(ds)
+
+    by_test = {r.test_id: r for r in run.results}
+    assert [c["id"] for c in by_test["t_override"].score.metadata["criteria"]] == ["case_override"]
+    assert [c["id"] for c in by_test["t_static"].score.metadata["criteria"]] == ["static_crit"]
+    assert run.passed is True
+
+
+@pytest.mark.asyncio
+async def test_conversation_runner_per_case_criteria_and_skip():
+    from core.dataset import ConversationDataset
+    from core.models import ConversationTestCase, Turn
+    from core.plugins import make_manager
+    from core.runner import Runner
+
+    prompts_seen: list[str] = []
+
+    class ConvJudge:
+        async def complete(self, messages):
+            content = messages[0]["content"]
+            prompts_seen.append(content)
+            comp = MagicMock()
+            comp.content = json.dumps(
+                {
+                    "verdicts": [
+                        {
+                            "id": "remembers_alice",
+                            "reasoning": "Agent recalled Alice.",
+                            "applicable": True,
+                            "score": 0.95,
+                        }
+                    ]
+                }
+            )
+            return comp
+
+    async def fake_agent(prompt: str, target: str, messages=None) -> str:
+        return "Sure thing, Alice!"
+
+    ds = ConversationDataset(
+        name="conv-criteria-ds",
+        target="http://fake/agent",
+        evaluators=[{"name": "criteria_judge", "mode": "threshold", "min_score": 0.5}],
+        tests=[
+            ConversationTestCase(
+                id="conv-1",
+                turns=[
+                    Turn(role="user", content="My name is Alice."),
+                    Turn(role="user", content="Who am I?"),
+                ],
+                metadata={
+                    "criteria": [
+                        {"id": "remembers_alice", "criterion": "Addresses the user as Alice"}
+                    ]
+                },
+            ),
+            ConversationTestCase(
+                id="conv-2",
+                turns=[Turn(role="user", content="Hello")],
+                metadata={},
+            ),
+        ],
+    )
+    run = await Runner(
+        pm=make_manager(), call_agent=fake_agent, llm_adapter=ConvJudge(), concurrency="sequential"
+    ).execute(ds)
+
+    assert len(prompts_seen) == 1
+    assert "Addresses the user as Alice" in prompts_seen[0]
+    assert "My name is Alice." in prompts_seen[0]
+    assert len(run.results) == 1
+    assert run.results[0].test_id == "conv-1"
+    assert run.results[0].passed is True
+    assert [c["id"] for c in run.results[0].score.metadata["criteria"]] == ["remembers_alice"]
+    assert "conv-2 (criteria_judge): needs criteria" in run.skipped
+
+
+def test_contract_mode_skips_criteria_judge_when_static_criteria_omitted(tmp_path):
+    from unittest.mock import patch
+
+    import yaml
+
+    from cli.run_contract import evaluate_contract
+    from core.llm import LiteLLMAdapter
+
+    contract_path = tmp_path / "criteria_missing.yaml"
+    contract_path.write_text(
+        yaml.safe_dump(
+            {
+                "name": "criteria-contract-missing",
+                "provider": "noop",
+                "evaluators": [{"name": "criteria_judge", "mode": "threshold", "min_score": 0.5}],
+            }
+        )
+    )
+    with patch("litellm.acompletion", new_callable=AsyncMock) as m:
+        report = evaluate_contract(
+            contract_path,
+            "Paris.",
+            llm_adapter=LiteLLMAdapter("openai/judge-model"),
+            prompt="Capital of France?",
+        )
+
+    m.assert_not_awaited()
+    assert report.outcomes == []
+    assert report.skipped_judge == [
+        "criteria_judge: needs criteria: set `criteria` in the contract, or use dataset mode"
+    ]
 

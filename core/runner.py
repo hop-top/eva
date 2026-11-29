@@ -258,6 +258,26 @@ class Runner:
             builtin_specs.append((cfg_dict, instance))
         return builtin_specs, plugin_cfgs, run_skipped
 
+    async def _run_plugin_evals(
+        self, response: str, context: dict[str, Any]
+    ) -> list[Score]:
+        raw_scores = self.pm.hook.run_eval(response=response, context=context)
+        scores: list[Score] = []
+        for idx, item in enumerate(raw_scores):
+            if inspect.isawaitable(item):
+                try:
+                    score = await item
+                except BaseException:
+                    for remaining in raw_scores[idx + 1 :]:
+                        if inspect.iscoroutine(remaining):
+                            remaining.close()
+                    raise
+            else:
+                score = item
+            if score is not None:
+                scores.append(score)
+        return scores
+
     async def _call_agent_turn(
         self,
         prompt: str,
@@ -480,7 +500,7 @@ class Runner:
                     ))
                     plugin_scores: list[Score] = []
                 else:
-                    plugin_scores = self.pm.hook.run_eval(
+                    plugin_scores = await self._run_plugin_evals(
                         response=response,
                         context=eval_ctx,
                     )
@@ -978,7 +998,7 @@ class Runner:
                             continue
                         paired.append((cfg_dict, score, None))
 
-                    plugin_scores = self.pm.hook.run_eval(
+                    plugin_scores = await self._run_plugin_evals(
                         response=last_response,
                         context=eval_ctx,
                     )

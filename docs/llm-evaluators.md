@@ -62,7 +62,8 @@ Recorded under `skipped_judge` instead (JSON) / `skipped: <name> (<reason>)` (te
   `plan_adherence` (planned steps), `rag:contextual_relevancy`,
   `rag:contextual_precision`, `rag:contextual_recall`, `ragas` (retrieval context),
   `content:goal_accuracy` (expected output, unless the contract sets
-  `expected_output`), and the multi-turn evaluators (`knowledge_retention`,
+  `expected_output`), `criteria_judge` (criteria, unless the contract sets
+  `criteria`), and the multi-turn evaluators (`knowledge_retention`,
   `conversation_completeness`, `turn_relevancy`, `turn_faithfulness`,
   `role_adherence` — conversation history). Use dataset mode or the gateway for these.
 
@@ -101,11 +102,11 @@ All Tier 2 evaluators prompt the judge for a structured JSON object:
 ### Per-Case Missing-Input Skip Gating (Dataset Mode)
 
 In dataset mode, judge evaluators that require extra inputs (`tool_events`,
-`planned_steps`, `retrieval_context`, `expected_output`, or `conversation_history`)
-are checked per case before calling the judge model. When a case does not supply a
-required input (and no fallback is set in evaluator config), that evaluator is skipped
-for that case with `<test_id> (<evaluator>): needs <input>` rather than sending empty
-context to the judge.
+`planned_steps`, `retrieval_context`, `expected_output`, `criteria` / `metadata.criteria`,
+or `conversation_history`) are checked per case before calling the judge model. When a
+case does not supply a required input (and no fallback is set in evaluator config), that
+evaluator is skipped for that case with `<test_id> (<evaluator>): needs <input>` rather
+than sending empty context to the judge.
 
 ### Usage Tracking (`evaluator_judge` and `user_simulator`)
 
@@ -149,7 +150,8 @@ request proceeds on the remaining evaluators. First matching reason wins:
    `plan_adherence` (planned steps), `rag:contextual_relevancy`,
    `rag:contextual_precision`, `rag:contextual_recall`, `ragas` (retrieval
    context), `content:goal_accuracy` (expected output, unless the evaluator
-   config sets `expected_output`);
+   config sets `expected_output`), `criteria_judge` (criteria, unless the
+   evaluator config sets `criteria`);
 3. for multi-turn judges (`knowledge_retention`, `conversation_completeness`,
    `turn_relevancy`, `turn_faithfulness`, `role_adherence`): missing or invalid
    `messages` / `history_field` (`needs conversation history`,
@@ -366,8 +368,28 @@ evaluators:
 ```
 
 - **Properties**:
-  - `criteria` (required): non-empty list of `{id, criterion, required?, min_score?}` objects (unique `id`s; `required` defaults to `true`; `min_score` defaults to `default_min_score`).
+  - `criteria` (required in contract mode and the gateway; optional in dataset mode): non-empty list of `{id, criterion, required?, min_score?}` objects (unique `id`s; `required` defaults to `true`; `min_score` defaults to `default_min_score`).
   - `default_min_score` (optional, default `0.5`): threshold in `[0.0, 1.0]` used by criteria without their own `min_score`.
+- **Per-case criteria (dataset mode)**:
+  - Omit `criteria` from the evaluator config and supply `metadata.criteria` on individual test cases (single-turn or conversation datasets).
+  - If both evaluator-level `criteria` and per-case `metadata.criteria` are present, the per-case criteria override the static list for that case.
+  - Cases with neither static nor per-case criteria are skipped cleanly with `needs criteria`.
+
+```yaml
+evaluators:
+  - name: criteria_judge
+    mode: threshold
+    min_score: 0.75
+tests:
+  - id: refund-case
+    input: "What is your refund window?"
+    metadata:
+      criteria:
+        - id: states_window
+          criterion: "States the 30-day refund window."
+          required: true
+```
+
 - **Scoring & fallback**:
   - The judge returns `{"verdicts": [{"id", "reasoning", "applicable", "score"}]}`.
   - Any criterion omitted from the batched response is retried once individually; if still missing or unparseable it fails with `0.0` (`missing verdict from judge`).
@@ -714,6 +736,7 @@ evaluators:
 | `retrieval_context` | `faithfulness`, `contextual_*`, `ragas`, `turn_faithfulness`, `criteria_judge` | `string` |
 | `planned_steps` | `step_efficiency`, `plan_adherence`, `plan_quality` | `list[string]` |
 | `expected_output` | `goal_accuracy`, `contextual_recall`, `criteria_judge` | `string` |
+| `metadata.criteria` | `criteria_judge` | `list[object]` |
 | `expected_tools` | `tool_correctness` | `list[string]` |
 | `expected_args` | `argument_correctness` | `dict[string, dict]` |
 | `turns` | multi-turn evaluators (scripted replay or seed history) | `list[{role, content}]` |

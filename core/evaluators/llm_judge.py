@@ -568,66 +568,89 @@ def _summarize_failures(entries: list[dict[str, Any]], label: str) -> str:
     return f"failed {label} criteria: {'; '.join(parts)}"
 
 
+def _normalize_criteria(
+    criteria: Any, default_min_score: float
+) -> list[dict[str, Any]]:
+    if not isinstance(criteria, list) or not criteria:
+        raise ValueError("criteria must be a non-empty list of criterion objects")
+
+    normalized: list[dict[str, Any]] = []
+    seen_ids: set[str] = set()
+    for idx, item in enumerate(criteria):
+        if not isinstance(item, dict):
+            raise ValueError(f"criteria[{idx}] must be a mapping; got {type(item).__name__}")
+        raw_id = item.get("id")
+        if not isinstance(raw_id, str) or not raw_id.strip():
+            raise ValueError(f"criteria[{idx}].id must be a non-empty string; got {raw_id!r}")
+        cid = raw_id.strip()
+        if cid in seen_ids:
+            raise ValueError(f"duplicate criterion id: {cid!r}")
+        seen_ids.add(cid)
+
+        raw_criterion = item.get("criterion")
+        if not isinstance(raw_criterion, str) or not raw_criterion.strip():
+            raise ValueError(
+                f"criteria[{idx}].criterion must be a non-empty string; got {raw_criterion!r}"
+            )
+
+        required = item.get("required", True)
+        if not isinstance(required, bool):
+            raise ValueError(
+                f"criteria[{idx}].required must be true or false; got {required!r}"
+            )
+
+        min_score = (
+            _validate_unit_score(item["min_score"], f"criteria[{idx}].min_score")
+            if "min_score" in item
+            else default_min_score
+        )
+
+        normalized.append(
+            {
+                "id": cid,
+                "criterion": raw_criterion.strip(),
+                "required": required,
+                "min_score": min_score,
+            }
+        )
+    return normalized
+
+
 class CriteriaJudgeEvaluator:
     evaluator_id = "criteria_judge"
 
     def __init__(
         self,
         llm_adapter: Any,
-        criteria: list[dict[str, Any]],
+        criteria: list[dict[str, Any]] | None = None,
         default_min_score: float = 0.5,
         name: str = "criteria_judge",
     ):
         if not isinstance(name, str) or not name.strip():
             raise ValueError(f"name must be a non-empty string; got {name!r}")
         validated_default = _validate_unit_score(default_min_score, "default_min_score")
-        if not isinstance(criteria, list) or not criteria:
-            raise ValueError("criteria must be a non-empty list of criterion objects")
-
-        normalized: list[dict[str, Any]] = []
-        seen_ids: set[str] = set()
-        for idx, item in enumerate(criteria):
-            if not isinstance(item, dict):
-                raise ValueError(f"criteria[{idx}] must be a mapping; got {type(item).__name__}")
-            raw_id = item.get("id")
-            if not isinstance(raw_id, str) or not raw_id.strip():
-                raise ValueError(f"criteria[{idx}].id must be a non-empty string; got {raw_id!r}")
-            cid = raw_id.strip()
-            if cid in seen_ids:
-                raise ValueError(f"duplicate criterion id: {cid!r}")
-            seen_ids.add(cid)
-
-            raw_criterion = item.get("criterion")
-            if not isinstance(raw_criterion, str) or not raw_criterion.strip():
-                raise ValueError(
-                    f"criteria[{idx}].criterion must be a non-empty string; got {raw_criterion!r}"
-                )
-
-            required = item.get("required", True)
-            if not isinstance(required, bool):
-                raise ValueError(
-                    f"criteria[{idx}].required must be true or false; got {required!r}"
-                )
-
-            min_score = (
-                _validate_unit_score(item["min_score"], f"criteria[{idx}].min_score")
-                if "min_score" in item
-                else validated_default
-            )
-
-            normalized.append(
-                {
-                    "id": cid,
-                    "criterion": raw_criterion.strip(),
-                    "required": required,
-                    "min_score": min_score,
-                }
-            )
+        normalized = (
+            _normalize_criteria(criteria, validated_default)
+            if criteria is not None
+            else []
+        )
 
         self.llm = llm_adapter
         self.evaluator_id = name.strip()
         self.default_min_score = validated_default
         self.criteria = normalized
+
+    def _resolve_criteria(self, context: dict[str, Any]) -> list[dict[str, Any]]:
+        raw = context.get("criteria")
+        if raw is None:
+            metadata = context.get("metadata")
+            if isinstance(metadata, dict):
+                raw = metadata.get("criteria")
+        if raw is not None:
+            return _normalize_criteria(raw, self.default_min_score)
+        if self.criteria:
+            return self.criteria
+        raise ValueError("criteria_judge requires criteria in config or case context")
 
     def _context_lines(self, context: dict[str, Any]) -> list[str]:
         lines: list[str] = []
@@ -644,13 +667,20 @@ class CriteriaJudgeEvaluator:
             )
         return lines
 
-    def _build_batched_prompt(self, prompt: str, response: str, context: dict[str, Any]) -> str:
+    def _build_batched_prompt(
+        self,
+        prompt: str,
+        response: str,
+        context: dict[str, Any],
+        criteria: list[dict[str, Any]] | None = None,
+    ) -> str:
+        active_criteria = self.criteria if criteria is None else criteria
         sections = [
             "Evaluate the response against every criterion listed below on a scale of 0.0 to 1.0.",
             f"Prompt: {prompt}",
             f"Response: {response}",
             *self._context_lines(context),
-            "Criteria:\n" + "\n".join(f"- {c['id']}: {c['criterion']}" for c in self.criteria),
+            "Criteria:\n" + "\n".join(f"- {c['id']}: {c['criterion']}" for c in active_criteria),
             (
                 'Reply with JSON only: {"verdicts": [{"id": "<id>", '
                 '"reasoning": "<1-2 sentences>", "applicable": true|false, '
@@ -676,7 +706,8 @@ class CriteriaJudgeEvaluator:
 
     async def evaluate(self, prompt: str, response: str, **context: Any) -> Score:
         base_meta = {"evaluator_id": self.evaluator_id}
-        batched_prompt = self._build_batched_prompt(prompt, response, context)
+        active_criteria = self._resolve_criteria(context)
+        batched_prompt = self._build_batched_prompt(prompt, response, context, active_criteria)
         completion = await self.llm.complete([{"role": "user", "content": batched_prompt}])
         raw = completion.content
 
@@ -687,7 +718,7 @@ class CriteriaJudgeEvaluator:
         if obj is None or not isinstance(obj.get("verdicts"), list):
             return _parse_error_score(raw, base_meta)
 
-        by_id_spec = {c["id"]: c for c in self.criteria}
+        by_id_spec = {c["id"]: c for c in active_criteria}
         verdicts: dict[str, dict[str, Any]] = {}
         for item in obj["verdicts"]:
             if not isinstance(item, dict):
@@ -702,7 +733,7 @@ class CriteriaJudgeEvaluator:
             if parsed is not None:
                 verdicts[cid] = parsed
 
-        for spec in self.criteria:
+        for spec in active_criteria:
             cid = spec["id"]
             if cid in verdicts:
                 continue
@@ -731,7 +762,7 @@ class CriteriaJudgeEvaluator:
                 }
 
         breakdown: list[dict[str, Any]] = []
-        for spec in self.criteria:
+        for spec in active_criteria:
             v = verdicts[spec["id"]]
             if v.get("missing"):
                 breakdown.append(
