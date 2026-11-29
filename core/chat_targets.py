@@ -109,6 +109,7 @@ class ChatResult:
     latency_ms: int | None = None
     finish_reason: str | None = None
     tool_calls: list[ChatToolCall] = field(default_factory=list)
+    retrieval_context: str | None = None
 
 
 _THINK_RE = re.compile(r"<think(?:ing)?>(.*?)</think(?:ing)?>", re.DOTALL | re.IGNORECASE)
@@ -161,22 +162,24 @@ class ChatProvider:
     ) -> tuple[str, dict[str, str], dict]:
         raise NotImplementedError
 
+    def build_messages_request(
+        self,
+        messages: list[dict[str, str]],
+        tools: list[dict] | None = None,
+        tool_choice: str | dict | None = None,
+    ) -> tuple[str, dict[str, str], dict]:
+        raise NotImplementedError
+
     def parse_response(self, body: dict) -> ChatResult:
         raise NotImplementedError
 
-    async def complete(
+    async def _send_request(
         self,
-        prompt: str,
+        url: str,
+        headers: dict[str, str],
+        payload: dict,
         client: httpx.AsyncClient | None = None,
-        tools: list[dict] | None = None,
-        tool_choice: str | dict | None = None,
     ) -> ChatResult:
-        if tools or tool_choice is not None:
-            url, headers, payload = self.build_request(
-                prompt, tools=tools, tool_choice=tool_choice
-            )
-        else:
-            url, headers, payload = self.build_request(prompt)
         t0 = time.perf_counter()
         try:
             if client is not None:
@@ -202,6 +205,36 @@ class ChatProvider:
         result.latency_ms = latency_ms
         return result
 
+    async def complete(
+        self,
+        prompt: str,
+        client: httpx.AsyncClient | None = None,
+        tools: list[dict] | None = None,
+        tool_choice: str | dict | None = None,
+    ) -> ChatResult:
+        if tools or tool_choice is not None:
+            url, headers, payload = self.build_request(
+                prompt, tools=tools, tool_choice=tool_choice
+            )
+        else:
+            url, headers, payload = self.build_request(prompt)
+        return await self._send_request(url, headers, payload, client=client)
+
+    async def complete_messages(
+        self,
+        messages: list[dict[str, str]],
+        client: httpx.AsyncClient | None = None,
+        tools: list[dict] | None = None,
+        tool_choice: str | dict | None = None,
+    ) -> ChatResult:
+        if tools or tool_choice is not None:
+            url, headers, payload = self.build_messages_request(
+                messages, tools=tools, tool_choice=tool_choice
+            )
+        else:
+            url, headers, payload = self.build_messages_request(messages)
+        return await self._send_request(url, headers, payload, client=client)
+
 
 class OpenAIProvider(ChatProvider):
     """OpenAI-compatible ``POST {base_url}/chat/completions``.
@@ -215,12 +248,32 @@ class OpenAIProvider(ChatProvider):
     default_base_url = "https://api.openai.com/v1"
 
     def build_request(self, prompt: str, tools=None, tool_choice=None):
+        return self.build_messages_request(
+            [{"role": "user", "content": prompt}],
+            tools=tools,
+            tool_choice=tool_choice,
+        )
+
+    def build_messages_request(
+        self,
+        messages: list[dict[str, str]],
+        tools: list[dict] | None = None,
+        tool_choice: str | dict | None = None,
+    ) -> tuple[str, dict[str, str], dict]:
+        if not messages:
+            raise ValueError("messages must be non-empty")
         t = self.target
-        messages = []
+        out_messages = [dict(m) for m in messages]
         if t.system:
-            messages.append({"role": "system", "content": t.system})
-        messages.append({"role": "user", "content": prompt})
-        payload: dict[str, Any] = {"model": t.model, "messages": messages}
+            if out_messages[0].get("role") == "system":
+                out_messages[0] = {
+                    **out_messages[0],
+                    "role": "system",
+                    "content": f"{t.system}\n\n{out_messages[0]['content']}",
+                }
+            else:
+                out_messages.insert(0, {"role": "system", "content": t.system})
+        payload: dict[str, Any] = {"model": t.model, "messages": out_messages}
         if t.max_tokens is not None:
             payload["max_tokens"] = t.max_tokens
         if t.temperature is not None:
@@ -321,14 +374,52 @@ class AnthropicProvider(ChatProvider):
         return {"type": {"required": "any"}.get(choice, choice)}
 
     def build_request(self, prompt: str, tools=None, tool_choice=None):
+        return self.build_messages_request(
+            [{"role": "user", "content": prompt}],
+            tools=tools,
+            tool_choice=tool_choice,
+        )
+
+    def build_messages_request(
+        self,
+        messages: list[dict[str, str]],
+        tools: list[dict] | None = None,
+        tool_choice: str | dict | None = None,
+    ) -> tuple[str, dict[str, str], dict]:
+        if not messages:
+            raise ValueError("messages must be non-empty")
         t = self.target
+        system_parts: list[str] = []
+        if t.system:
+            system_parts.append(t.system)
+        non_system: list[dict[str, str]] = []
+        for m in messages:
+            if m.get("role") == "system":
+                content = m.get("content", "")
+                if content:
+                    system_parts.append(content)
+            else:
+                non_system.append({"role": m["role"], "content": m["content"]})
+        if not non_system:
+            raise ValueError("messages must contain at least one non-system message")
+        normalized: list[dict[str, str]] = []
+        for m in non_system:
+            if normalized and normalized[-1]["role"] == m["role"]:
+                normalized[-1] = {
+                    "role": m["role"],
+                    "content": f"{normalized[-1]['content']}\n\n{m['content']}",
+                }
+            else:
+                normalized.append(m)
+        if normalized[0]["role"] == "assistant":
+            normalized.insert(0, {"role": "user", "content": "[continue]"})
         payload: dict[str, Any] = {
             "model": t.model,
             "max_tokens": t.max_tokens or self.default_max_tokens,
-            "messages": [{"role": "user", "content": prompt}],
+            "messages": normalized,
         }
-        if t.system:
-            payload["system"] = t.system
+        if system_parts:
+            payload["system"] = "\n\n".join(system_parts)
         if t.temperature is not None:
             payload["temperature"] = t.temperature
         if t.top_p is not None:
@@ -402,3 +493,80 @@ def build_provider(target: ChatTarget) -> ChatProvider:
             f"known: {', '.join(sorted(CHAT_PROVIDERS))}"
         )
     return cls(target)
+
+
+def parse_url_target_response(
+    text: str, content_type: str | None = None
+) -> str | ChatResult:
+    """Parse an HTTP URL target response body.
+
+    Returns a ``ChatResult`` when ``text`` is a JSON object with a string
+    ``output`` field (preserving optional ``tool_calls``, ``retrieval_context``,
+    ``model``, and ``usage``); otherwise returns ``text`` unchanged.
+    """
+    try:
+        body = json.loads(text)
+    except (TypeError, ValueError):
+        return text
+    if not isinstance(body, dict) or not isinstance(body.get("output"), str):
+        return text
+
+    calls: list[ChatToolCall] = []
+    raw_calls = body.get("tool_calls")
+    if isinstance(raw_calls, list):
+        for tc in raw_calls:
+            if not isinstance(tc, dict):
+                continue
+            fn = tc.get("function")
+            if isinstance(fn, dict):
+                args, raw = parse_tool_arguments(fn.get("arguments"))
+                calls.append(
+                    ChatToolCall(
+                        name=str(fn.get("name") or ""), args=args, raw_args=raw
+                    )
+                )
+            else:
+                raw_arg = tc["args"] if "args" in tc else tc.get("arguments")
+                if raw_arg is None:
+                    args, raw = {}, None
+                else:
+                    args, raw = parse_tool_arguments(raw_arg)
+                if raw is None and isinstance(tc.get("raw_args"), str):
+                    raw = tc["raw_args"]
+                calls.append(
+                    ChatToolCall(
+                        name=str(tc.get("name") or ""), args=args, raw_args=raw
+                    )
+                )
+
+    rc = body.get("retrieval_context")
+    retrieval_context = rc if isinstance(rc, str) else None
+
+    model_val = body.get("model")
+    model = model_val if isinstance(model_val, str) else None
+
+    usage: dict[str, int] = {}
+    usage_in = body.get("usage")
+    if isinstance(usage_in, dict):
+        usage = {
+            k: v
+            for k in ("prompt_tokens", "completion_tokens", "total_tokens")
+            if (v := _int(usage_in.get(k))) is not None
+        }
+        if not usage:
+            inp = _int(usage_in.get("input_tokens"))
+            out = _int(usage_in.get("output_tokens"))
+            if inp is not None:
+                usage["prompt_tokens"] = inp
+            if out is not None:
+                usage["completion_tokens"] = out
+            if inp is not None and out is not None:
+                usage["total_tokens"] = inp + out
+
+    return ChatResult(
+        text=body["output"],
+        model=model,
+        usage=usage,
+        tool_calls=calls,
+        retrieval_context=retrieval_context,
+    )
