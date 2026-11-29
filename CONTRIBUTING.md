@@ -21,8 +21,10 @@ Request access: hi@hop.top
 After cloning CE:
 
 ```
-git submodule update --init
+git submodule update --init --checkout ee
 ```
+
+`ee/` is configured with `update = none` so public `git+https` installs and recursive submodule updates skip it by default; `--checkout` opts in explicitly.
 
 EE code maps to `hop-top/eva-ee` via the `ee/` submodule.
 Run EE tests: `just check-ee` (defined in EE repo justfile).
