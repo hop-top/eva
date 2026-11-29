@@ -1152,9 +1152,17 @@ class TurnRelevancyEvaluator:
         self.llm = llm_adapter
 
     async def evaluate(self, prompt: str, response: str, **context: Any) -> Score:
+        conversation_history = context.get("conversation_history") or []
+        history_block = ""
+        if conversation_history:
+            history_text = "\n".join(
+                f"{t['role']}: {t['content']}" for t in conversation_history
+            )
+            history_block = f"Conversation history: {history_text}\n"
         judge_prompt = (
             "Rate how relevant this response is to the current user message in context of "
             "the conversation on a scale 0.0-1.0. "
+            f"{history_block}"
             f"Current user message: {prompt}\n"
             f"Response: {response}\n"
             f"{JSON_VERDICT_INSTRUCTION}"
@@ -1170,16 +1178,19 @@ class TurnFaithfulnessEvaluator:
         self.llm = llm_adapter
 
     async def evaluate(self, prompt: str, response: str, **context: Any) -> Score:
-        conversation_history = context.get("conversation_history", [])
-        retrieval_context = context.get("retrieval_context", "")
+        conversation_history = context.get("conversation_history") or []
+        retrieval_context = context.get("retrieval_context") or ""
         history_text = "\n".join(
             f"{t['role']}: {t['content']}" for t in conversation_history
+        )
+        retrieval_block = (
+            f"Retrieval context: {retrieval_context}\n" if retrieval_context else ""
         )
         judge_prompt = (
             "Rate the factual faithfulness of this response given the conversation context "
             "and any retrieved information on a scale 0.0-1.0. "
             f"Conversation history: {history_text}\n"
-            f"Retrieval context: {retrieval_context}\n"
+            f"{retrieval_block}"
             f"Response: {response}\n"
             f"{JSON_VERDICT_INSTRUCTION}"
         )
