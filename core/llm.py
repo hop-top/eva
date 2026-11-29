@@ -1,6 +1,7 @@
 # core/llm.py
-import os
 from collections.abc import Mapping
+from contextvars import ContextVar
+import os
 from typing import Any
 
 from pydantic import BaseModel
@@ -14,6 +15,16 @@ class LLMCompletion(BaseModel):
     model: str
     usage: dict
     raw_response: dict | None
+
+
+_USAGE_LOG: ContextVar[list[Any] | None] = ContextVar("eva_llm_usage_log", default=None)
+
+
+def record_completion(completion: Any) -> None:
+    """Append a completion to the active task-local usage log, if any."""
+    log = _USAGE_LOG.get()
+    if log is not None:
+        log.append(completion)
 
 
 def _extract_usage(usage_obj: Any) -> dict:
@@ -96,13 +107,17 @@ class LiteLLMAdapter:
         except Exception:
             pass
 
-        return LLMCompletion(
+        completion = LLMCompletion(
             content=content,
-            provider=getattr(response, "_hidden_params", {}).get("custom_llm_provider"),
-            model=getattr(response, "model", self.model),
+            provider=(getattr(response, "_hidden_params", None) or {}).get(
+                "custom_llm_provider"
+            ),
+            model=getattr(response, "model", None) or self.model,
             usage=usage,
             raw_response=raw_response,
         )
+        record_completion(completion)
+        return completion
 
 
 def build_vision_message(text: str, image_url: str) -> dict:

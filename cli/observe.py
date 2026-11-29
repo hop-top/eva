@@ -688,6 +688,7 @@ def usage_report(
 
     totals = report["totals"]
     by_model = report["by_model"]
+    by_scope = report.get("by_scope", {})
     inv_count = report["invocation_count"]
 
     console.print(f"\n[bold]Usage Report[/bold]  ({inv_count} invocations)")
@@ -720,6 +721,25 @@ def usage_report(
             )
 
         console.print(model_table)
+
+    if by_scope:
+        scope_table = Table(title="Breakdown by Scope", show_lines=False)
+        scope_table.add_column("Scope", style="magenta")
+        scope_table.add_column("Prompt", justify="right")
+        scope_table.add_column("Completion", justify="right")
+        scope_table.add_column("Total", justify="right")
+        scope_table.add_column("Cost (USD)", justify="right")
+
+        for scope, stats in sorted(by_scope.items()):
+            scope_table.add_row(
+                scope or _NA,
+                f"{int(stats['prompt_tokens']):,}",
+                f"{int(stats['completion_tokens']):,}",
+                f"{int(stats['total_tokens']):,}",
+                _cost_cell(stats),
+            )
+
+        console.print(scope_table)
 
 
 # ---------------------------------------------------------------------------

@@ -468,12 +468,18 @@ class _LLMJudgePlanEvaluator:
             completion = asyncio.run(coro)
         except RuntimeError:
             import concurrent.futures
+            import contextvars
 
             with concurrent.futures.ThreadPoolExecutor(max_workers=1) as pool:
-                completion = pool.submit(asyncio.run, self.llm.complete(
-                    [{"role": "user", "content": judge_prompt}],
-                    temperature=JUDGE_TEMPERATURE,
-                )).result()
+                ctx = contextvars.copy_context()
+                completion = pool.submit(
+                    ctx.run,
+                    asyncio.run,
+                    self.llm.complete(
+                        [{"role": "user", "content": judge_prompt}],
+                        temperature=JUDGE_TEMPERATURE,
+                    ),
+                ).result()
 
         from core.evaluators.llm_judge import parse_score
 
