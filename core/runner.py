@@ -24,8 +24,9 @@ from core.dataset import Dataset, case_hash
 from core.evaluators.errors import JudgeAdapterRequired, build_evaluator
 from core.evaluators.judge_support import (
     NO_JUDGE_REASON,
+    UsageCollector,
     case_missing_input_reason,
-    run_judge,
+    run_judge_with_usage,
 )
 from core.events import EventSink, NullEventSink
 from core.models import (
@@ -349,6 +350,7 @@ class Runner:
                 # builtins and by evaluator_id/position-among-plugin-configs
                 # for pluggy scores (alignment fix).
                 paired: list[tuple[dict, Score]] = []
+                judge_usage_records: list[UsageRecord] = []
 
                 for cfg_dict, instance in ([] if target_error else builtin_specs):
                     evaluate = getattr(instance, "evaluate", None)
@@ -367,7 +369,7 @@ class Runner:
                         judge_ctx = {
                             k: v
                             for k, v in eval_ctx.items()
-                            if k not in ("test",)
+                            if k not in ("test", "invocation_id")
                         }
                         why = case_missing_input_reason(
                             cfg_dict.get("name", ""), cfg_dict, judge_ctx
@@ -375,11 +377,20 @@ class Runner:
                         if why is not None:
                             _note_skip(f"{test.id} ({cfg_dict.get('name')}): {why}")
                             continue
-                        score = await run_judge(
-                            instance, test.input, response, **judge_ctx
+                        score, judge_usage = await run_judge_with_usage(
+                            instance,
+                            test.input,
+                            response,
+                            invocation_id=invocation_id,
+                            **judge_ctx,
                         )
+                        judge_usage_records.extend(judge_usage)
                     else:
-                        score = instance.run(response)
+                        with UsageCollector(instance) as collector:
+                            score = instance.run(response)
+                        judge_usage_records.extend(
+                            collector.to_usage_records(invocation_id=invocation_id)
+                        )
                     if score is None:
                         continue  # evaluator not applicable to this case
                     paired.append((cfg_dict, score))
@@ -547,6 +558,8 @@ class Runner:
                     usage_row = self._usage_record(invocation_id, chat, raw_response)
                     if usage_row is not None:
                         self.storage.save_usage_record(usage_row)
+                    for judge_usage_row in judge_usage_records:
+                        self.storage.save_usage_record(judge_usage_row)
                     # Drain the per-invocation sink and persist ToolCall rows
                     # linked to this invocation. Drain isolation is guaranteed
                     # because each task owns its own sink instance.

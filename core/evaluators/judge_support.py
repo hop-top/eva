@@ -8,9 +8,16 @@ failed judge call becomes a `Score` instead of an exception.
 """
 from __future__ import annotations
 
+import inspect
+import json
+import uuid
+from contextvars import Token
 from typing import Any
+from unittest.mock import NonCallableMock
 
-from core.models import Score
+from core.costing import estimate_cost, provider_of
+from core.llm import _USAGE_LOG, LiteLLMAdapter, _extract_usage, record_completion
+from core.models import Score, UsageRecord
 
 # Judge evaluators (factories that need an llm_adapter) split by what they read
 # beyond (prompt, response). A caller that supplies nothing else skips those in
@@ -109,6 +116,205 @@ def build_judge(factory: Any, cfg: dict, llm_adapter: Any) -> tuple[Any | None, 
         return None, f"invalid evaluator config ({e})"
 
 
+_PATCHED_LLMS: dict[int, tuple[Any, Any, bool, int]] = {}
+
+
+def _opt_int(value: Any) -> int | None:
+    if isinstance(value, int) and not isinstance(value, bool):
+        return value
+    return None
+
+
+def _iter_evaluator_llms(evaluator: Any) -> list[Any]:
+    found: list[Any] = []
+    seen_objs: set[int] = set()
+    seen_llms: set[int] = set()
+
+    def _get_attr(obj: Any, name: str) -> Any:
+        if isinstance(obj, NonCallableMock):
+            obj_dict = getattr(obj, "__dict__", None)
+            return obj_dict.get(name) if isinstance(obj_dict, dict) else None
+        return getattr(obj, name, None)
+
+    def _walk(obj: Any) -> None:
+        if obj is None or id(obj) in seen_objs:
+            return
+        seen_objs.add(id(obj))
+        for attr in ("llm", "llm_adapter"):
+            cand = _get_attr(obj, attr)
+            if cand is not None and id(cand) not in seen_llms:
+                complete = getattr(cand, "complete", None)
+                if callable(complete):
+                    seen_llms.add(id(cand))
+                    found.append(cand)
+        subs = _get_attr(obj, "evaluators")
+        if isinstance(subs, (list, tuple)):
+            for sub in subs:
+                _walk(sub)
+
+    _walk(evaluator)
+    return found
+
+
+def _completion_to_usage_record(
+    completion: Any, invocation_id: str = ""
+) -> UsageRecord | None:
+    usage = _extract_usage(getattr(completion, "usage", None))
+    raw_model = getattr(completion, "model", None)
+    if not isinstance(raw_model, str) or not raw_model:
+        if not usage:
+            return None
+        model = "unknown"
+    else:
+        model = raw_model
+
+    raw_provider = getattr(completion, "provider", None)
+    provider = (
+        raw_provider
+        if isinstance(raw_provider, str) and raw_provider
+        else provider_of(None, model)
+    )
+    prompt_tokens = _opt_int(usage.get("prompt_tokens"))
+    completion_tokens = _opt_int(usage.get("completion_tokens"))
+    total_tokens = _opt_int(usage.get("total_tokens"))
+    if total_tokens is None and (
+        prompt_tokens is not None or completion_tokens is not None
+    ):
+        total_tokens = (prompt_tokens or 0) + (completion_tokens or 0)
+
+    cost = estimate_cost(
+        provider=provider,
+        model=model,
+        prompt_tokens=prompt_tokens,
+        completion_tokens=completion_tokens,
+    )
+    return UsageRecord(
+        usage_id=str(uuid.uuid4()),
+        invocation_id=invocation_id,
+        scope="evaluator_judge",
+        provider=provider,
+        model=model,
+        prompt_tokens=prompt_tokens,
+        completion_tokens=completion_tokens,
+        total_tokens=total_tokens,
+        estimated_cost_usd=cost,
+        raw_usage_json=json.dumps(usage),
+    )
+
+
+class UsageCollector:
+    """Task-local collector for LLM judge completions without touching Score.metadata."""
+
+    def __init__(self, evaluator: Any = None) -> None:
+        self._evaluator = evaluator
+        self.completions: list[Any] = []
+        self._token: Token[list[Any] | None] | None = None
+        self._patched_keys: list[int] = []
+
+    def __enter__(self) -> "UsageCollector":
+        self._token = _USAGE_LOG.set(self.completions)
+        if self._evaluator is not None:
+            for llm in _iter_evaluator_llms(self._evaluator):
+                if isinstance(llm, LiteLLMAdapter):
+                    continue
+                key = id(llm)
+                if key in _PATCHED_LLMS:
+                    target, orig, had_attr, count = _PATCHED_LLMS[key]
+                    _PATCHED_LLMS[key] = (target, orig, had_attr, count + 1)
+                    self._patched_keys.append(key)
+                    continue
+                obj_dict = getattr(llm, "__dict__", None)
+                had_attr = isinstance(obj_dict, dict) and "complete" in obj_dict
+                orig = llm.complete
+
+                async def _recorded_complete(*args: Any, _orig=orig, **kwargs: Any) -> Any:
+                    res = _orig(*args, **kwargs)
+                    if inspect.isawaitable(res):
+                        res = await res
+                    record_completion(res)
+                    return res
+
+                try:
+                    setattr(llm, "complete", _recorded_complete)
+                except (AttributeError, TypeError):
+                    continue
+                _PATCHED_LLMS[key] = (llm, orig, had_attr, 1)
+                self._patched_keys.append(key)
+        return self
+
+    def __exit__(self, *_: Any) -> None:
+        for key in reversed(self._patched_keys):
+            entry = _PATCHED_LLMS.get(key)
+            if entry is None:
+                continue
+            target, orig, had_attr, count = entry
+            if count > 1:
+                _PATCHED_LLMS[key] = (target, orig, had_attr, count - 1)
+            else:
+                _PATCHED_LLMS.pop(key, None)
+                try:
+                    if had_attr:
+                        setattr(target, "complete", orig)
+                    else:
+                        delattr(target, "complete")
+                except (AttributeError, TypeError):
+                    pass
+        self._patched_keys.clear()
+        if self._token is not None:
+            _USAGE_LOG.reset(self._token)
+            self._token = None
+
+    def to_usage_records(self, invocation_id: str = "") -> list[UsageRecord]:
+        records: list[UsageRecord] = []
+        for completion in self.completions:
+            rec = _completion_to_usage_record(completion, invocation_id=invocation_id)
+            if rec is not None:
+                records.append(rec)
+        return records
+
+
+async def run_judge_with_usage(
+    evaluator: Any,
+    prompt: str,
+    response: str,
+    *,
+    invocation_id: str = "",
+    max_retries: int = 2,
+    **context: Any,
+) -> tuple[Score, list[UsageRecord]]:
+    """Score ``(prompt, response)`` with bounded retries and return judge usage records."""
+    attempts = max(0, max_retries) + 1
+    last_score: Score | None = None
+    last_exc: Exception | None = None
+    with UsageCollector(evaluator) as collector:
+        for _ in range(attempts):
+            try:
+                score = await evaluator.evaluate(
+                    prompt=prompt, response=response, **context
+                )
+            except Exception as e:  # endpoint down, timeout, auth, ...
+                last_exc = e
+                last_score = None
+                continue
+            if (score.metadata or {}).get("parse_error") is True:
+                last_score = score
+                last_exc = None
+                continue
+            return score, collector.to_usage_records(invocation_id=invocation_id)
+        usage_records = collector.to_usage_records(invocation_id=invocation_id)
+    if last_score is not None:
+        return last_score, usage_records
+    assert last_exc is not None
+    msg = (str(last_exc).strip().splitlines() or [""])[0]
+    return (
+        Score(
+            value=0.0,
+            reason=f"judge error: {type(last_exc).__name__}: {msg}".rstrip(": "),
+        ),
+        usage_records,
+    )
+
+
 async def run_judge(
     evaluator: Any,
     prompt: str,
@@ -118,28 +324,7 @@ async def run_judge(
     **context: Any,
 ) -> Score:
     """Score ``(prompt, response)`` with bounded retries on errors and parse failures."""
-    attempts = max(0, max_retries) + 1
-    last_score: Score | None = None
-    last_exc: Exception | None = None
-    for _ in range(attempts):
-        try:
-            score = await evaluator.evaluate(
-                prompt=prompt, response=response, **context
-            )
-        except Exception as e:  # endpoint down, timeout, auth, ...
-            last_exc = e
-            last_score = None
-            continue
-        if (score.metadata or {}).get("parse_error") is True:
-            last_score = score
-            last_exc = None
-            continue
-        return score
-    if last_score is not None:
-        return last_score
-    assert last_exc is not None
-    msg = (str(last_exc).strip().splitlines() or [""])[0]
-    return Score(
-        value=0.0,
-        reason=f"judge error: {type(last_exc).__name__}: {msg}".rstrip(": "),
+    score, _ = await run_judge_with_usage(
+        evaluator, prompt, response, max_retries=max_retries, **context
     )
+    return score

@@ -65,6 +65,16 @@ def _capture_usage(
     _storage.save_usage_record(usage_record)
 
 
+def _persist_judge_usage(records: list[UsageRecord], invocation_id: str) -> None:
+    """Persist evaluator_judge usage records linked to invocation_id."""
+    if _storage is None:
+        return
+    for record in records:
+        _storage.save_usage_record(
+            record.model_copy(update={"invocation_id": invocation_id})
+        )
+
+
 router = APIRouter(prefix="/v1")
 
 _registry = None
@@ -514,6 +524,8 @@ async def proxy(req: ProxyRequest) -> Any:
                     event_sink=sink,
                     sampled=sampled,
                 )
+                if invocation_id is not None and _last is not None:
+                    _persist_judge_usage(_last.judge_usage, invocation_id)
 
         if exc_proxy is not None:
             raise HTTPException(status_code=502, detail=str(exc_proxy))
@@ -644,6 +656,8 @@ async def contract_invoke(req: InvokeRequest) -> Any:
                     source="contract_invoke",
                     contract_version_id=contract_version_id,
                 )
+                if invocation_id is not None and _last is not None:
+                    _persist_judge_usage(_last.judge_usage, invocation_id)
 
         if exc_proxy is not None:
             raise HTTPException(status_code=502, detail=str(exc_proxy))
