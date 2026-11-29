@@ -559,9 +559,14 @@ def _print_plain(eva_run) -> None:
         icon = "[green]✓[/green]" if r.passed else "[red]✗[/red]"
         why = f" — {r.score.reason}" if not r.passed and r.score.reason else ""
         sample = f"{r.test_id}[{r.attempt_index}]" if eva_run.repeat > 1 else r.test_id
+        ev_label = (
+            f"{r.evaluator} (turn {r.turn_index})"
+            if r.turn_index is not None
+            else r.evaluator
+        )
         console.print(
             f"  {icon} "
-            + escape(f"{sample} · {r.evaluator} ({r.duration_ms}ms){why}")
+            + escape(f"{sample} · {ev_label} ({r.duration_ms}ms){why}")
         )
     console.print(f"\nResults: {passed}/{total} Passed.  Run: {eva_run.run_id}")
     _print_repeat_summary(eva_run)
@@ -607,9 +612,14 @@ def _run_with_tui(runner, ds, repeat: int = 1, k: int | None = None):
     table.add_column("Reason")
     for r in eva_run.results:
         sample = f"{r.test_id}[{r.attempt_index}]" if eva_run.repeat > 1 else r.test_id
+        ev_label = (
+            f"{r.evaluator} (turn {r.turn_index})"
+            if r.turn_index is not None
+            else r.evaluator
+        )
         table.add_row(
             sample,
-            r.evaluator,
+            ev_label,
             f"{r.score.value:.2f}",
             "[green]✓[/green]" if r.passed else "[red]✗[/red]",
             escape(r.score.reason or ""),

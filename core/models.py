@@ -77,6 +77,7 @@ class Result(BaseModel):
     duration_ms: int
     trace_id: str | None = None
     attempt_index: int = 0
+    turn_index: int | None = None
 
     @model_validator(mode="after")
     def compute_passed(self) -> "Result":
@@ -126,7 +127,7 @@ class Run(BaseModel):
 
 ArtifactKind = Literal[
     "request", "response", "retrieval", "tool_args", "tool_result",
-    "reasoning", "contract",
+    "reasoning", "contract", "transcript",
 ]
 StorageBackend = Literal["inline", "sqlite_blob", "file"]
 InvocationSource = Literal["offline_run", "gateway_proxy", "contract_invoke"]
@@ -167,6 +168,7 @@ class Invocation(BaseModel):
     request_artifact_id: Optional[str] = None   # FK to Artifact
     response_artifact_id: Optional[str] = None  # FK to Artifact
     retrieval_artifact_id: Optional[str] = None # FK to Artifact
+    transcript_artifact_id: Optional[str] = None  # FK to Artifact
     metadata_json: Optional[str] = None
     attempt_index: int = 0
 
@@ -182,6 +184,7 @@ class EvaluatorResult(BaseModel):
     reason: Optional[str] = None
     duration_ms: Optional[int] = None
     metadata_json: Optional[str] = None
+    turn_index: Optional[int] = None
 
 
 class ToolCall(BaseModel):
@@ -201,6 +204,7 @@ class ToolCall(BaseModel):
     # Original argument string when the call's arguments were not valid JSON
     # (read from metadata_json); None otherwise.
     raw_args: Optional[str] = None
+    turn_index: Optional[int] = None
 
 
 class UsageRecord(BaseModel):

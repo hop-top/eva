@@ -33,6 +33,7 @@ class ToolCallEvent:
     # Original argument string when the model's arguments were not a valid
     # JSON object; ``args`` is {} then. None otherwise.
     raw_args: str | None = None
+    turn_index: int | None = None
     started_at: datetime = field(
         default_factory=lambda: datetime.now(tz=timezone.utc)
     )
@@ -61,6 +62,7 @@ class EventSink:
         step_index: int | None = None,
         started_at: datetime | None = None,
         raw_args: str | None = None,
+        turn_index: int | None = None,
     ) -> ToolCallEvent:
         """Record a tool call and return the stored event."""
         evt = ToolCallEvent(
@@ -73,6 +75,7 @@ class EventSink:
             span_id=span_id,
             step_index=step_index,
             raw_args=raw_args,
+            turn_index=turn_index,
             started_at=started_at or datetime.now(tz=timezone.utc),
         )
         self.events.append(evt)
@@ -111,6 +114,8 @@ class NullEventSink:
         span_id: str | None = None,
         step_index: int | None = None,
         started_at: datetime | None = None,
+        raw_args: str | None = None,
+        turn_index: int | None = None,
     ) -> None:
         """Discard event silently."""
 

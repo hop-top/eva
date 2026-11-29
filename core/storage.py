@@ -8,8 +8,8 @@ from core.adapters import CaseResultStore, StorageAdapter
 from core.redaction import redact_artifact, sanitize_content
 from core.storage_schema import migrate_sqlite
 from core.models import (
-    Annotation, Artifact, ContractVersion, DatasetVersion,
-    EvaluatorResult, Invocation, Run, Result, Score, ToolCall, UsageRecord,
+    Annotation, Artifact, ContractVersion,
+    EvaluatorResult, Invocation, Run, Result, UsageRecord,
 )
 
 
@@ -76,6 +76,9 @@ class InvocationRecord(SQLModel, table=True):
     retrieval_artifact_id: Optional[str] = Field(
         default=None, foreign_key="artifactrecord.artifact_id"
     )
+    transcript_artifact_id: Optional[str] = Field(
+        default=None, foreign_key="artifactrecord.artifact_id"
+    )
     metadata_json: Optional[str] = None
     attempt_index: int = Field(default=0)
 
@@ -93,6 +96,7 @@ class EvaluatorResultRecord(SQLModel, table=True):
     reason: Optional[str] = None
     duration_ms: Optional[int] = None
     metadata_json: Optional[str] = None
+    turn_index: Optional[int] = None
 
 
 class ToolCallRecord(SQLModel, table=True):
@@ -115,6 +119,7 @@ class ToolCallRecord(SQLModel, table=True):
     trace_id: Optional[str] = None
     span_id: Optional[str] = None
     metadata_json: Optional[str] = None
+    turn_index: Optional[int] = None
 
 
 class UsageRecordRecord(SQLModel, table=True):
@@ -362,6 +367,7 @@ class SqliteStorage(StorageAdapter, CaseResultStore):
                 request_artifact_id=invocation.request_artifact_id,
                 response_artifact_id=invocation.response_artifact_id,
                 retrieval_artifact_id=invocation.retrieval_artifact_id,
+                transcript_artifact_id=invocation.transcript_artifact_id,
                 metadata_json=invocation.metadata_json,
                 attempt_index=invocation.attempt_index,
             )
@@ -380,6 +386,7 @@ class SqliteStorage(StorageAdapter, CaseResultStore):
                     reason=er.reason,
                     duration_ms=er.duration_ms,
                     metadata_json=er.metadata_json,
+                    turn_index=er.turn_index,
                 )
                 session.merge(er_record)
 
@@ -451,6 +458,11 @@ class SqliteStorage(StorageAdapter, CaseResultStore):
                         )
                     )
 
+                turn_index = getattr(evt, "turn_index", None)
+                if turn_index is None:
+                    evt_meta = getattr(evt, "metadata", None)
+                    if isinstance(evt_meta, dict):
+                        turn_index = evt_meta.get("turn_index")
                 session.merge(
                     ToolCallRecord(
                         tool_call_id=str(_uuid.uuid4()),
@@ -472,6 +484,7 @@ class SqliteStorage(StorageAdapter, CaseResultStore):
                             if evt.raw_args is not None
                             else None
                         ),
+                        turn_index=turn_index,
                     )
                 )
             session.commit()
@@ -544,6 +557,7 @@ class SqliteStorage(StorageAdapter, CaseResultStore):
                 request_artifact_id=record.request_artifact_id,
                 response_artifact_id=record.response_artifact_id,
                 retrieval_artifact_id=record.retrieval_artifact_id,
+                transcript_artifact_id=record.transcript_artifact_id,
                 metadata_json=record.metadata_json,
                 attempt_index=record.attempt_index if record.attempt_index is not None else 0,
             )

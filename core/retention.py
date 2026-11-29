@@ -106,7 +106,8 @@ def prune_store(
             for inv in s.exec(select(InvocationRecord).where(inv_filter)).all():
                 ids.update(
                     a for a in (inv.request_artifact_id, inv.response_artifact_id,
-                                inv.retrieval_artifact_id, _reasoning_id(inv.metadata_json))
+                                inv.retrieval_artifact_id, inv.transcript_artifact_id,
+                                _reasoning_id(inv.metadata_json))
                     if a
                 )
             for col_ in (ToolCallRecord.args_artifact_id, ToolCallRecord.result_artifact_id):
