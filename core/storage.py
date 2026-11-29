@@ -22,6 +22,11 @@ class RunRecord(SQLModel, table=True):
     passed: bool
     results_json: str  # compatibility-only: JSON-serialized list of results
     skipped_json: Optional[str] = None  # JSON list; NULL on rows from before schema 1.1.0
+    repeat: int = Field(default=1)
+    k: int = Field(default=1)
+    pass_at_1: Optional[float] = None
+    pass_at_k: Optional[float] = None
+    pass_pow_k: Optional[float] = None
 
 
 # ---------------------------------------------------------------------------
@@ -72,6 +77,7 @@ class InvocationRecord(SQLModel, table=True):
         default=None, foreign_key="artifactrecord.artifact_id"
     )
     metadata_json: Optional[str] = None
+    attempt_index: int = Field(default=0)
 
 
 class EvaluatorResultRecord(SQLModel, table=True):
@@ -256,6 +262,11 @@ class SqliteStorage(StorageAdapter, CaseResultStore):
             passed=run.passed,
             results_json=json.dumps([r.model_dump() for r in run.results]),
             skipped_json=json.dumps(list(run.skipped)),
+            repeat=run.repeat,
+            k=run.k,
+            pass_at_1=run.pass_at_1,
+            pass_at_k=run.pass_at_k,
+            pass_pow_k=run.pass_pow_k,
         )
         with Session(self.engine) as session:
             session.merge(record)
@@ -352,6 +363,7 @@ class SqliteStorage(StorageAdapter, CaseResultStore):
                 response_artifact_id=invocation.response_artifact_id,
                 retrieval_artifact_id=invocation.retrieval_artifact_id,
                 metadata_json=invocation.metadata_json,
+                attempt_index=invocation.attempt_index,
             )
             session.merge(inv_record)
 
@@ -533,6 +545,7 @@ class SqliteStorage(StorageAdapter, CaseResultStore):
                 response_artifact_id=record.response_artifact_id,
                 retrieval_artifact_id=record.retrieval_artifact_id,
                 metadata_json=record.metadata_json,
+                attempt_index=record.attempt_index if record.attempt_index is not None else 0,
             )
 
     # ------------------------------------------------------------------ #
@@ -716,4 +729,9 @@ class SqliteStorage(StorageAdapter, CaseResultStore):
             duration_ms=record.duration_ms,
             passed=record.passed,
             skipped=json.loads(record.skipped_json) if record.skipped_json else [],
+            repeat=record.repeat if record.repeat is not None else 1,
+            k=record.k if record.k is not None else 1,
+            pass_at_1=record.pass_at_1,
+            pass_at_k=record.pass_at_k,
+            pass_pow_k=record.pass_pow_k,
         )

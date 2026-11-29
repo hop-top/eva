@@ -4,6 +4,7 @@ The schema version is a line of its own, not the package version:
 
 * ``1.0.0``: before ``runrecord.skipped_json`` existed
 * ``1.1.0``: adds ``runrecord.skipped_json`` (nullable text, JSON list)
+* ``1.2.0``: adds ``invocationrecord.attempt_index`` and ``runrecord`` repeat/pass@k columns
 
 ``SqliteStorage`` calls :func:`migrate_sqlite` right after ``create_all`` on
 every open. The version is recorded by hop-top-kit's migrator in
@@ -27,9 +28,19 @@ from sqlalchemy.engine import make_url
 TOOL = "eva"
 SCHEMA = "state"  # driver name; also Migration.schema
 BASE_VERSION = "1.0.0"
-SCHEMA_VERSION = "1.1.0"
+V1_1_0 = "1.1.0"
+SCHEMA_VERSION = "1.2.0"
 RUNS_TABLE = "runrecord"
+INVOCATIONS_TABLE = "invocationrecord"
 SKIPPED_COLUMN = "skipped_json"
+ATTEMPT_INDEX_COLUMN = "attempt_index"
+RUN_REPEAT_COLUMNS: tuple[tuple[str, str], ...] = (
+    ("repeat", "INTEGER DEFAULT 1"),
+    ("k", "INTEGER DEFAULT 1"),
+    ("pass_at_1", "REAL"),
+    ("pass_at_k", "REAL"),
+    ("pass_pow_k", "REAL"),
+)
 
 
 class StorageMigrationError(RuntimeError):
@@ -53,17 +64,28 @@ def sqlite_file(db_url: str) -> Path | None:
     return Path(name)
 
 
-def _columns(db_path: Path) -> set[str]:
+def _table_columns(db_path: Path, table: str) -> set[str]:
     with closing(sqlite3.connect(db_path)) as c:
-        return {r[1] for r in c.execute(f"PRAGMA table_info({RUNS_TABLE})")}
+        return {r[1] for r in c.execute(f"PRAGMA table_info({table})")}
+
+
+def _columns(db_path: Path) -> set[str]:
+    return _table_columns(db_path, RUNS_TABLE)
 
 
 def _baseline(db_path: Path):
     def baseline(_schema: str) -> str:
-        cols = _columns(db_path)
-        if not cols:
+        run_cols = _table_columns(db_path, RUNS_TABLE)
+        if not run_cols:
             return ""
-        return SCHEMA_VERSION if SKIPPED_COLUMN in cols else BASE_VERSION
+        if SKIPPED_COLUMN not in run_cols:
+            return BASE_VERSION
+        inv_cols = _table_columns(db_path, INVOCATIONS_TABLE)
+        has_run_repeat = all(col in run_cols for col, _ in RUN_REPEAT_COLUMNS)
+        has_attempt_idx = (not inv_cols) or (ATTEMPT_INDEX_COLUMN in inv_cols)
+        if has_run_repeat and has_attempt_idx:
+            return SCHEMA_VERSION
+        return V1_1_0
 
     return baseline
 
@@ -94,14 +116,62 @@ def _verify_skipped_column(db_path: Path) -> None:
         raise RuntimeError(f"{RUNS_TABLE}.{SKIPPED_COLUMN} missing after migration")
 
 
+def _add_repeat_columns(db_path: Path) -> None:
+    """1.1.0 -> 1.2.0, in one transaction; safe to run twice."""
+    conn = sqlite3.connect(db_path, isolation_level=None)
+    try:
+        conn.execute("BEGIN IMMEDIATE")
+        try:
+            inv_cols = {
+                r[1] for r in conn.execute(f"PRAGMA table_info({INVOCATIONS_TABLE})")
+            }
+            if inv_cols and ATTEMPT_INDEX_COLUMN not in inv_cols:
+                conn.execute(
+                    f"ALTER TABLE {INVOCATIONS_TABLE} "
+                    f"ADD COLUMN {ATTEMPT_INDEX_COLUMN} INTEGER DEFAULT 0"
+                )
+            run_cols = {
+                r[1] for r in conn.execute(f"PRAGMA table_info({RUNS_TABLE})")
+            }
+            for col, col_type in RUN_REPEAT_COLUMNS:
+                if col not in run_cols:
+                    conn.execute(f"ALTER TABLE {RUNS_TABLE} ADD COLUMN {col} {col_type}")
+            conn.execute("COMMIT")
+        except BaseException:
+            conn.execute("ROLLBACK")
+            raise
+    finally:
+        conn.close()
+
+
+def _verify_repeat_columns(db_path: Path) -> None:
+    inv_cols = _table_columns(db_path, INVOCATIONS_TABLE)
+    if inv_cols and ATTEMPT_INDEX_COLUMN not in inv_cols:
+        raise RuntimeError(
+            f"{INVOCATIONS_TABLE}.{ATTEMPT_INDEX_COLUMN} missing after migration"
+        )
+    run_cols = _table_columns(db_path, RUNS_TABLE)
+    for col, _ in RUN_REPEAT_COLUMNS:
+        if col not in run_cols:
+            raise RuntimeError(f"{RUNS_TABLE}.{col} missing after migration")
+
+
 def _registry(db_path: Path) -> Registry:
     reg = Registry()
     reg.register(
         Migration(
-            SCHEMA_VERSION,
+            V1_1_0,
             SCHEMA,
             up=lambda: _add_skipped_column(db_path),
             verify=lambda: _verify_skipped_column(db_path),
+        )
+    )
+    reg.register(
+        Migration(
+            SCHEMA_VERSION,
+            SCHEMA,
+            up=lambda: _add_repeat_columns(db_path),
+            verify=lambda: _verify_repeat_columns(db_path),
         )
     )
     return reg

@@ -66,6 +66,7 @@ def _inv_record_to_model(r: InvocationRecord) -> Invocation:
         response_artifact_id=r.response_artifact_id,
         retrieval_artifact_id=r.retrieval_artifact_id,
         metadata_json=r.metadata_json,
+        attempt_index=r.attempt_index if r.attempt_index is not None else 0,
     )
 
 
