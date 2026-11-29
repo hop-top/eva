@@ -53,6 +53,11 @@ async def evaluate_response(
                 evaluator.evaluator, evaluator.prompt, response_text
             )
             judge_usage.extend(usage)
+        elif getattr(evaluator, "needs_llm", False) and callable(
+            getattr(evaluator, "evaluate", None)
+        ):
+            score, usage = await run_judge_with_usage(evaluator, "", response_text)
+            judge_usage.extend(usage)
         else:
             with UsageCollector(evaluator) as collector:
                 score: Score = evaluator.run(response_text)

@@ -9,8 +9,6 @@ Covers:
 """
 from __future__ import annotations
 
-import json
-from pathlib import Path
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
@@ -18,7 +16,6 @@ import pytest
 from core.evaluators.prose_assertion import (
     JUDGE_MODEL,
     JUDGE_TEMPERATURE,
-    RULESET_VERSION,
     EvaluatorPlan,
     ProseAssertionEvaluator,
     _cache_key,
@@ -26,7 +23,6 @@ from core.evaluators.prose_assertion import (
     cache_store,
     match_assertion,
 )
-from core.models import Score
 
 
 # ---------------------------------------------------------------------------
@@ -481,3 +477,329 @@ def test_mode_judge_only_uses_pinned_temperature():
     # Confirm pinned temperature was passed
     _, kwargs = llm.complete.call_args
     assert kwargs.get("temperature") == JUDGE_TEMPERATURE
+
+
+# ---------------------------------------------------------------------------
+# Async evaluate(), needs_llm, configured model, and caller integration
+# ---------------------------------------------------------------------------
+
+
+def _make_stub_adapter(replies: list[str] | str, model: str | None = "openai/judge-test"):
+    """Async adapter stub with an explicit `model` attribute (no MagicMock auto-attrs)."""
+    if isinstance(replies, str):
+        replies = [replies]
+    seq = list(replies)
+
+    class _StubAdapter:
+        def __init__(self) -> None:
+            self.model = model
+            self.calls: list[tuple[list[dict], dict]] = []
+
+        async def complete(self, messages, **kwargs):
+            self.calls.append((messages, kwargs))
+            idx = min(len(self.calls) - 1, len(seq) - 1)
+            reply = seq[idx]
+            comp = MagicMock()
+            comp.content = reply
+            return comp
+
+    return _StubAdapter()
+
+
+def test_needs_llm_property():
+    assert ProseAssertionEvaluator("response contains 'ok'").needs_llm is False
+    assert ProseAssertionEvaluator("uses imperative mood").needs_llm is True
+    assert ProseAssertionEvaluator("response contains 'ok'", mode="judge_only").needs_llm is True
+
+
+@pytest.mark.asyncio
+async def test_async_evaluate_awaits_directly_without_thread_pool_executor(monkeypatch):
+    import concurrent.futures
+
+    from core.evaluators.llm_judge import JSON_VERDICT_INSTRUCTION
+
+    def _forbid_pool(*args, **kwargs):
+        raise AssertionError("ThreadPoolExecutor must not be used in async evaluate()")
+
+    monkeypatch.setattr(concurrent.futures, "ThreadPoolExecutor", _forbid_pool)
+
+    llm = _make_stub_adapter(
+        '{"reasoning": "Imperative verb used.", "applicable": true, "score": 1.0}',
+        model="openai/gpt-4o-mini",
+    )
+    ev = ProseAssertionEvaluator("uses imperative mood", llm_adapter=llm)
+    score = await ev.evaluate(prompt="", response="add user authentication")
+
+    assert score.value == 1.0
+    assert score.reason == "Imperative verb used."
+    assert score.metadata["applicable"] is True
+    assert score.metadata["evaluator_id"] == "prose_assertion_llm_judge"
+    assert score.metadata["judge_model"] == "openai/gpt-4o-mini"
+    assert score.metadata["judge_temperature"] == JUDGE_TEMPERATURE
+    assert len(llm.calls) == 1
+    sent_messages, sent_kwargs = llm.calls[0]
+    assert JSON_VERDICT_INSTRUCTION in sent_messages[0]["content"]
+    assert sent_kwargs.get("temperature") == JUDGE_TEMPERATURE
+
+
+@pytest.mark.asyncio
+async def test_async_evaluate_records_configured_model_or_default():
+    llm_custom = _make_stub_adapter(
+        '{"reasoning": "ok", "applicable": true, "score": 1.0}',
+        model="anthropic/claude-3-5-haiku",
+    )
+    ev_custom = ProseAssertionEvaluator("uses imperative mood", llm_adapter=llm_custom)
+    score_custom = await ev_custom.evaluate(prompt="p", response="fix bug")
+    assert score_custom.metadata["judge_model"] == "anthropic/claude-3-5-haiku"
+
+    llm_none = _make_stub_adapter(
+        '{"reasoning": "ok", "applicable": true, "score": 1.0}',
+        model=None,
+    )
+    ev_none = ProseAssertionEvaluator("uses imperative mood", llm_adapter=llm_none)
+    score_none = await ev_none.evaluate(prompt="p", response="fix bug")
+    assert score_none.metadata["judge_model"] == JUDGE_MODEL
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "assertion,mode",
+    [
+        ("uses imperative mood", "auto"),
+        ("response contains 'ok'", "judge_only"),
+    ],
+)
+async def test_async_evaluate_without_adapter_raises_judge_adapter_required(assertion, mode):
+    from core.evaluators.errors import JudgeAdapterRequired
+
+    ev = ProseAssertionEvaluator(assertion, llm_adapter=None, mode=mode)
+    with pytest.raises(JudgeAdapterRequired, match="prose_assertion"):
+        await ev.evaluate(prompt="", response="ok")
+
+
+@pytest.mark.asyncio
+async def test_async_evaluate_programmatic_delegates_without_llm():
+    ev = ProseAssertionEvaluator("response contains 'refund'")
+    assert (await ev.evaluate(prompt="p", response="Your refund is ready")).value == 1.0
+    assert (await ev.evaluate(prompt="p", response="No match")).value == 0.0
+
+    ev_neg = ProseAssertionEvaluator("branch name does NOT contain 'worktree'")
+    assert (await ev_neg.evaluate(prompt="", response="feat/login")).value == 1.0
+    assert (await ev_neg.evaluate(prompt="", response="feat/worktree-login")).value == 0.0
+
+
+@pytest.mark.asyncio
+async def test_async_evaluate_applicable_false_and_negate():
+    llm_na = _make_stub_adapter(
+        '{"reasoning": "does not apply", "applicable": false, "score": 0.0}',
+        model="openai/judge-test",
+    )
+    ev_na = ProseAssertionEvaluator("uses imperative mood", llm_adapter=llm_na)
+    score_na = await ev_na.evaluate(prompt="", response="n/a")
+    assert score_na.value == 1.0
+    assert score_na.metadata["applicable"] is False
+    assert score_na.reason == "does not apply"
+
+    negated_plan = EvaluatorPlan(
+        evaluator="llm_judge",
+        config={"assertion": "uses past tense"},
+        negate=True,
+    )
+    cache_store("does not use past tense", negated_plan)
+
+    ev_neg_na = ProseAssertionEvaluator(
+        "does not use past tense",
+        llm_adapter=_make_stub_adapter(
+            '{"reasoning": "not applicable", "applicable": false, "score": 0.0}'
+        ),
+    )
+    res_neg_na = await ev_neg_na.evaluate(prompt="", response="n/a")
+    assert res_neg_na.value == 1.0
+    assert res_neg_na.metadata["applicable"] is False
+
+    ev_neg_violated = ProseAssertionEvaluator(
+        "does not use past tense",
+        llm_adapter=_make_stub_adapter(
+            '{"reasoning": "past tense found", "applicable": true, "score": 1.0}'
+        ),
+    )
+    res_violated = await ev_neg_violated.evaluate(prompt="", response="added feature")
+    assert res_violated.value == 0.0
+    assert "negated" in (res_violated.reason or "").lower()
+
+    ev_neg_ok = ProseAssertionEvaluator(
+        "does not use past tense",
+        llm_adapter=_make_stub_adapter(
+            '{"reasoning": "not past tense", "applicable": true, "score": 0.0}'
+        ),
+    )
+    res_ok = await ev_neg_ok.evaluate(prompt="", response="add feature")
+    assert res_ok.value == 1.0
+    assert res_ok.reason is None
+
+    ev_neg_parse_err = ProseAssertionEvaluator(
+        "does not use past tense",
+        llm_adapter=_make_stub_adapter("not valid json or float"),
+    )
+    res_err = await ev_neg_parse_err.evaluate(prompt="", response="add feature")
+    assert res_err.value == 0.0
+    assert res_err.metadata.get("parse_error") is True
+
+
+@pytest.mark.asyncio
+async def test_runner_execute_prose_assertion_programmatic_and_llm(monkeypatch):
+    import concurrent.futures
+
+    from core.dataset import Dataset, EvaTestCase
+    from core.plugins import make_manager
+    from core.runner import Runner
+
+    async def fake_agent(prompt: str, target: str) -> str:
+        return "add waldo support"
+
+    ds_prog = Dataset(
+        name="prose-prog",
+        target="http://fake/agent",
+        evaluators=[
+            {"name": "prose_assertion", "assertion": "response contains 'waldo'", "mode": "binary"},
+        ],
+        tests=[EvaTestCase(id="t1", input="do it")],
+    )
+    run_prog = await Runner(pm=make_manager(), call_agent=fake_agent, llm_adapter=None).execute(ds_prog)
+    assert run_prog.passed is True
+    assert run_prog.skipped == []
+    assert len(run_prog.results) == 1
+    assert run_prog.results[0].score.value == 1.0
+
+    ds_llm = Dataset(
+        name="prose-llm",
+        target="http://fake/agent",
+        evaluators=[
+            {"name": "prose_assertion", "assertion": "uses imperative mood", "mode": "binary"},
+        ],
+        tests=[EvaTestCase(id="t1", input="write commit")],
+    )
+    run_no_llm = await Runner(pm=make_manager(), call_agent=fake_agent, llm_adapter=None).execute(ds_llm)
+    assert run_no_llm.results == []
+    assert "prose_assertion: no judge model configured" in run_no_llm.skipped
+
+    def _forbid_pool(*args, **kwargs):
+        raise AssertionError("ThreadPoolExecutor must not be used in Runner.execute")
+
+    monkeypatch.setattr(concurrent.futures, "ThreadPoolExecutor", _forbid_pool)
+    adapter = _make_stub_adapter(
+        [
+            "unparseable first attempt",
+            '{"reasoning": "imperative mood", "applicable": true, "score": 1.0}',
+        ],
+        model="openai/runner-judge",
+    )
+    run_with_llm = await Runner(pm=make_manager(), call_agent=fake_agent, llm_adapter=adapter).execute(ds_llm)
+    assert run_with_llm.passed is True
+    assert run_with_llm.skipped == []
+    assert len(run_with_llm.results) == 1
+    assert run_with_llm.results[0].score.value == 1.0
+    assert run_with_llm.results[0].score.metadata["judge_model"] == "openai/runner-judge"
+    assert len(adapter.calls) == 2
+
+
+def test_evaluate_contract_prose_assertion_programmatic_and_llm(tmp_path, monkeypatch):
+    import concurrent.futures
+
+    from cli.run_contract import evaluate_contract
+
+    prog_contract = tmp_path / "prog.yaml"
+    prog_contract.write_text(
+        "name: prog\nprovider: noop\nassertions:\n  - \"response contains 'ok'\"\n"
+    )
+    r_prog = evaluate_contract(prog_contract, "all ok", llm_adapter=None)
+    assert r_prog.passed is True
+    assert r_prog.skipped_judge == []
+    assert len(r_prog.outcomes) == 1
+
+    llm_contract = tmp_path / "llm.yaml"
+    llm_contract.write_text(
+        "name: llm\nprovider: noop\nassertions:\n  - \"uses imperative mood\"\n"
+    )
+    r_skip = evaluate_contract(llm_contract, "add feature", llm_adapter=None)
+    assert r_skip.outcomes == []
+    assert r_skip.skipped_judge == ["prose_assertion: no judge model configured"]
+
+    def _forbid_pool(*args, **kwargs):
+        raise AssertionError("ThreadPoolExecutor must not be used in evaluate_contract")
+
+    monkeypatch.setattr(concurrent.futures, "ThreadPoolExecutor", _forbid_pool)
+    adapter = _make_stub_adapter(
+        '{"reasoning": "imperative", "applicable": true, "score": 1.0}',
+        model="openai/contract-judge",
+    )
+    # No prompt passed — prose_assertion only needs response
+    r_run = evaluate_contract(llm_contract, "add feature", llm_adapter=adapter, prompt=None)
+    assert r_run.passed is True
+    assert r_run.skipped_judge == []
+    assert len(r_run.outcomes) == 1
+    assert r_run.outcomes[0].score == 1.0
+    assert len(adapter.calls) == 1
+
+
+@pytest.mark.asyncio
+async def test_gateway_prose_assertion_programmatic_and_llm(monkeypatch):
+    import concurrent.futures
+
+    from core.models import Contract, EvaluatorRef, RetryPolicy
+    from server.gateway import routes
+    from server.gateway.evaluator import JudgeJob, evaluate_response
+
+    def _forbid_pool(*args, **kwargs):
+        raise AssertionError("ThreadPoolExecutor must not be used in gateway")
+
+    monkeypatch.setattr(concurrent.futures, "ThreadPoolExecutor", _forbid_pool)
+
+    prog_spec = routes.EvaluatorSpec(
+        name="prose_assertion",
+        mode="binary",
+        config={"assertion": "response contains 'ok'"},
+    )
+    llm_spec = routes.EvaluatorSpec(
+        name="prose_assertion",
+        mode="binary",
+        config={"assertion": "uses imperative mood"},
+    )
+
+    try:
+        routes.set_judge_adapter(None)
+        ev_map, skipped = routes.build_evaluators_for_prompt([prog_spec], None, "no prompt")
+        assert skipped == []
+        assert not isinstance(ev_map["prose_assertion"], JudgeJob)
+        contract = Contract(
+            name="c",
+            provider="p",
+            request_schema={},
+            evaluators=[EvaluatorRef(name="prose_assertion", mode="binary")],
+            retry_policy=RetryPolicy(max_retries=0),
+        )
+        res_prog = await evaluate_response("all ok", contract, {}, evaluator_map=ev_map)
+        assert res_prog.passed is True
+
+        ev_map_skip, skipped_llm = routes.build_evaluators_for_prompt([llm_spec], None, "no prompt")
+        assert "prose_assertion" not in ev_map_skip
+        assert skipped_llm == [
+            {"evaluator": "prose_assertion", "reason": "no judge model configured"}
+        ]
+
+        adapter = _make_stub_adapter(
+            '{"reasoning": "imperative", "applicable": true, "score": 1.0}',
+            model="openai/gateway-judge",
+        )
+        routes.set_judge_adapter(adapter)
+        ev_map_llm, skipped_none = routes.build_evaluators_for_prompt([llm_spec], None, "no prompt")
+        assert skipped_none == []
+        assert isinstance(ev_map_llm["prose_assertion"], JudgeJob)
+        assert ev_map_llm["prose_assertion"].prompt == ""
+        res_llm = await evaluate_response("add feature", contract, {}, evaluator_map=ev_map_llm)
+        assert res_llm.passed is True
+        assert res_llm.results[0].score.metadata["judge_model"] == "openai/gateway-judge"
+        assert len(adapter.calls) == 1
+    finally:
+        routes.set_judge_adapter(None)
+

@@ -10,7 +10,8 @@ from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field, model_validator
 from core.evaluators.builtin import BUILTIN_EVALUATOR_FACTORIES
 from core.evaluators.errors import EvaluatorConfigError, JudgeAdapterRequired, build_evaluator
-from core.evaluators.judge_support import build_judge, judge_skip_reason
+from core.evaluators.judge_support import NO_JUDGE_REASON, build_judge, judge_skip_reason
+from core.evaluators.prose_assertion import ProseAssertionEvaluator
 from core.costing import estimate_cost, provider_of
 from core.events import EventSink, NullEventSink
 from core.models import (
@@ -236,14 +237,28 @@ def build_evaluators_for_prompt(
         if not factory:
             continue
         try:
-            evaluator_map[spec.name] = build_evaluator(
-                spec.name, factory, spec.config, None
-            )
-            continue
+            ev = build_evaluator(spec.name, factory, spec.config, None)
         except JudgeAdapterRequired as exc:
             # Judge-based factories raise without an adapter (see
             # core/evaluators/builtin.py:_require_llm).
             err = exc
+        else:
+            if isinstance(ev, ProseAssertionEvaluator) and ev.needs_llm:
+                if _judge_adapter is None:
+                    skipped.append({"evaluator": spec.name, "reason": NO_JUDGE_REASON})
+                else:
+                    ev_with_adapter, why = build_judge(
+                        factory, spec.config, _judge_adapter
+                    )
+                    if ev_with_adapter is not None:
+                        evaluator_map[spec.name] = JudgeJob(
+                            ev_with_adapter, prompt or ""
+                        )
+                    elif why is not None:
+                        skipped.append({"evaluator": spec.name, "reason": why})
+            else:
+                evaluator_map[spec.name] = ev
+            continue
         why = judge_skip_reason(spec.name, spec.config, err, _judge_adapter, _RUNNER)
         if why is None:
             why = prompt_why

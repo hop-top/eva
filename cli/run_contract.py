@@ -33,6 +33,7 @@ from core.evaluators.judge_support import (  # noqa: F401  (JUDGE_* re-exported)
     run_judge,
     run_judge_with_usage,
 )
+from core.evaluators.prose_assertion import ProseAssertionEvaluator
 from core.models import Score, UsageRecord
 
 
@@ -251,6 +252,20 @@ def evaluate_contract(
             slots.append((ref, len(jobs)))
             jobs.append((ev, response_text))
             continue
+        if isinstance(ev, ProseAssertionEvaluator) and ev.needs_llm:
+            effective_adapter = (
+                llm_adapter if llm_adapter is not None else ev.llm_adapter
+            )
+            if effective_adapter is None:
+                skipped_judge.append(f"{ref.name}: {NO_JUDGE_REASON}")
+                continue
+            ev, why = build_judge(factory, cfg, effective_adapter)
+            if why is not None:
+                skipped_judge.append(f"{ref.name}: {why}")
+                continue
+            slots.append((ref, len(jobs)))
+            jobs.append((ev, response_text))
+            continue
         t0 = time.monotonic()
         with UsageCollector(ev) as collector:
             score: Score = ev.run(response_text)
@@ -259,7 +274,7 @@ def evaluate_contract(
         slots.append(_outcome(ref, score, dur_ms))
 
     if jobs:
-        judged, async_judge_usage = asyncio.run(_run_judges(jobs, prompt))
+        judged, async_judge_usage = asyncio.run(_run_judges(jobs, prompt or ""))
     else:
         judged, async_judge_usage = [], []
     judge_tokens, judge_cost_usd = _summarize_judge_usage(

@@ -56,6 +56,7 @@ from pathlib import Path
 from typing import Any
 
 from core.evaluators.contains import ContainsEvaluator
+from core.evaluators.errors import JudgeAdapterRequired
 from core.evaluators.json_schema_valid import JsonSchemaEvaluator
 from core.evaluators.regex_match import RegexEvaluator
 from core.evaluators.word_count import WordCountEvaluator
@@ -405,21 +406,47 @@ def _instantiate(plan: EvaluatorPlan, llm_adapter: Any | None = None) -> Any:
 # ---------------------------------------------------------------------------
 
 
+def _resolve_judge_model(llm: Any) -> str:
+    model = getattr(llm, "model", None)
+    return model if isinstance(model, str) and model else JUDGE_MODEL
+
+
 class _LLMJudgePlanEvaluator:
     """Single-shot llm_judge over a free-form prose assertion.
 
-    Used only when the rule matcher returns None. Pins model + temperature
-    (constants above) so verdicts are reproducible across runs of the same
-    cached plan.
-
-    Exposes a synchronous `run(response)` for parity with programmatic
-    evaluators (the dispatcher is sync). Internally calls asyncio to drive
-    the async LiteLLMAdapter.complete().
+    Used only when the rule matcher returns None or mode is `judge_only`.
+    Exposes both async `evaluate(prompt, response, **context)` for event-loop
+    callers and synchronous `run(response)` for direct sync callers.
     """
 
     def __init__(self, assertion: str, llm_adapter: Any):
         self.assertion = assertion
         self.llm = llm_adapter
+
+    async def evaluate(self, prompt: str, response: str, **context: Any) -> Score:
+        from core.evaluators.llm_judge import JSON_VERDICT_INSTRUCTION, parse_verdict
+
+        judge_prompt = (
+            "You are an evaluator. Given a response and a single assertion, "
+            "decide whether the response satisfies the assertion.\n\n"
+            f"Assertion: {self.assertion}\n"
+            f"Response: {response}\n\n"
+            f"{JSON_VERDICT_INSTRUCTION}"
+        )
+        completion = await self.llm.complete(
+            [{"role": "user", "content": judge_prompt}],
+            temperature=JUDGE_TEMPERATURE,
+        )
+        score = parse_verdict(
+            completion.content, evaluator_id="prose_assertion_llm_judge"
+        )
+        metadata = {
+            **(score.metadata or {}),
+            "evaluator_id": "prose_assertion_llm_judge",
+            "judge_model": _resolve_judge_model(self.llm),
+            "judge_temperature": JUDGE_TEMPERATURE,
+        }
+        return Score(value=score.value, reason=score.reason, metadata=metadata)
 
     def run(self, response: str) -> Score:
         import asyncio
@@ -433,9 +460,6 @@ class _LLMJudgePlanEvaluator:
             "holds, 0.0 if it does not. On the next line, give a one-sentence "
             "reason."
         )
-        # Run the async LLM call from a sync context. If we're already in an
-        # event loop, the caller should use the async path directly — but
-        # the public `run()` API is sync for parity with other evaluators.
         coro = self.llm.complete(
             [{"role": "user", "content": judge_prompt}],
             temperature=JUDGE_TEMPERATURE,
@@ -443,8 +467,6 @@ class _LLMJudgePlanEvaluator:
         try:
             completion = asyncio.run(coro)
         except RuntimeError:
-            # Already in an event loop (e.g. nested in pytest-asyncio). Fall
-            # back to creating a new loop in a thread. Rare path.
             import concurrent.futures
             import contextvars
 
@@ -467,7 +489,7 @@ class _LLMJudgePlanEvaluator:
             reason=reason,
             metadata={
                 "evaluator_id": "prose_assertion_llm_judge",
-                "judge_model": JUDGE_MODEL,
+                "judge_model": _resolve_judge_model(self.llm),
                 "judge_temperature": JUDGE_TEMPERATURE,
             },
         )
@@ -554,20 +576,41 @@ class ProseAssertionEvaluator:
         cache_store(assertion, plan, mode)
         return plan
 
+    @property
+    def needs_llm(self) -> bool:
+        return self.plan.evaluator == "llm_judge"
+
+    def _apply_negate(self, score: Score) -> Score:
+        if not self.plan.negate:
+            return score
+        meta = score.metadata or {}
+        if meta.get("parse_error") is True or meta.get("applicable") is False:
+            return score
+        if score.value == 1.0:
+            return Score(
+                value=0.0,
+                reason=f"assertion violated (negated): {self.assertion}",
+                metadata=score.metadata,
+            )
+        return Score(value=1.0, reason=None, metadata=score.metadata)
+
+    async def evaluate(self, prompt: str, response: str, **context: Any) -> Score:
+        if self.plan.evaluator == "llm_judge":
+            if self.llm_adapter is None:
+                raise JudgeAdapterRequired(
+                    "evaluator 'prose_assertion' requires an llm_adapter; none was provided"
+                )
+            assertion = self.plan.config.get("assertion", self.assertion)
+            score = await _LLMJudgePlanEvaluator(
+                assertion=assertion,
+                llm_adapter=self.llm_adapter,
+            ).evaluate(prompt=prompt, response=response, **context)
+            return self._apply_negate(score)
+        return self.run(response)
+
     def run(self, response: str) -> Score:
         evaluator = _instantiate(self.plan, llm_adapter=self.llm_adapter)
         score = evaluator.run(response)
-        if self.plan.negate:
-            # Flip pass/fail. Preserve reason but rewrite the framing so the
-            # caller sees why a negation failed (i.e. forbidden substring
-            # WAS present).
-            if score.value == 1.0:
-                return Score(
-                    value=0.0,
-                    reason=f"assertion violated (negated): {self.assertion}",
-                    metadata=score.metadata,
-                )
-            return Score(value=1.0, reason=None, metadata=score.metadata)
-        return score
+        return self._apply_negate(score)
 
     _run = run  # backward-compat alias
