@@ -320,6 +320,7 @@ class Runner:
                 test_results: list[Result] = []
                 ev_results: list[EvaluatorResult] = []
                 passed_all = True
+                applicable_count = 0
                 category, added = case_labels(test.metadata)
 
                 for ev_config, score in paired:
@@ -338,8 +339,10 @@ class Runner:
                     self.pm.hook.after_eval(test_id=test.id, score=score, context=run_ctx)
                     test_results.append(r)
 
-                    if not r.passed:
-                        passed_all = False
+                    if (score.metadata or {}).get("applicable") is not False:
+                        applicable_count += 1
+                        if not r.passed:
+                            passed_all = False
 
                     ev_results.append(EvaluatorResult(
                         evaluator_result_id=str(uuid.uuid4()),
@@ -353,12 +356,16 @@ class Runner:
                         duration_ms=duration_ms,
                     ))
 
+                if paired and applicable_count == 0:
+                    run_skipped.append(f"{test.id}: all evaluators N/A")
+
+                case_scored = applicable_count > 0
                 outcomes[id(test)] = CaseOutcome(
                     test_id=test.id,
                     category=category,
                     added=added,
-                    scored=bool(paired),
-                    passed=bool(paired) and passed_all,
+                    scored=case_scored,
+                    passed=case_scored and passed_all,
                 )
 
                 # --- observability: persist if storage wired ---

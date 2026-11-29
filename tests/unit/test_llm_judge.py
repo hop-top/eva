@@ -3,7 +3,9 @@ import pytest
 from core.events import ToolCallEvent
 from unittest.mock import AsyncMock, MagicMock
 from core.evaluators.llm_judge import (
+    JudgeParseError,
     parse_score,
+    parse_verdict,
     RelevanceEvaluator,
     HallucinationEvaluator,
     ToneEvaluator,
@@ -104,7 +106,10 @@ async def test_relevance_evaluator_fallback():
     llm = make_mock_llm("oops")
     ev = RelevanceEvaluator(llm_adapter=llm)
     score = await ev.evaluate(prompt="q", response="r")
-    assert score.value == pytest.approx(0.5)
+    assert score.value == pytest.approx(0.0)
+    assert score.metadata.get("parse_error") is True
+    assert score.reason.startswith("judge parse error:")
+    assert "oops" in score.reason
 
 
 # ---------------------------------------------------------------------------
@@ -697,8 +702,6 @@ async def test_answer_relevancy_off_topic():
 
 @pytest.mark.asyncio
 async def test_ragas_evaluator_averages_component_scores():
-    from unittest.mock import AsyncMock as _AM
-
     async def make_mock_ev(ev_id, val):
         class _Ev:
             evaluator_id = ev_id
@@ -818,3 +821,136 @@ async def test_image_reference_with_image_url():
     )
     assert score.value == pytest.approx(0.9)
     assert score.metadata["evaluator_id"] == "image_reference"
+
+
+# ---------------------------------------------------------------------------
+# parse_verdict and structured JSON verdicts
+# ---------------------------------------------------------------------------
+
+
+def test_judge_parse_error_is_value_error():
+    assert issubclass(JudgeParseError, ValueError)
+
+
+def test_parse_verdict_json_basic():
+    raw = '{"reasoning": "Directly answers the question", "applicable": true, "score": 0.85}'
+    score = parse_verdict(raw, evaluator_id="relevance")
+    assert score.value == pytest.approx(0.85)
+    assert score.reason == "Directly answers the question"
+    assert score.metadata == {"evaluator_id": "relevance", "applicable": True}
+
+
+def test_parse_verdict_json_default_applicable_and_clamping():
+    score_hi = parse_verdict('{"reasoning": "great", "score": 1.4}', evaluator_id="tone")
+    assert score_hi.value == pytest.approx(1.0)
+    assert score_hi.metadata["applicable"] is True
+
+    score_lo = parse_verdict('{"score": -0.2}')
+    assert score_lo.value == pytest.approx(0.0)
+    assert score_lo.reason == ""
+    assert score_lo.metadata == {"applicable": True}
+
+
+def test_parse_verdict_json_with_markdown_fences():
+    raw = '```json\n{"reasoning": "Well grounded", "applicable": true, "score": 0.92}\n```'
+    score = parse_verdict(raw, evaluator_id="hallucination")
+    assert score.value == pytest.approx(0.92)
+    assert score.reason == "Well grounded"
+    assert score.metadata == {"evaluator_id": "hallucination", "applicable": True}
+
+
+def test_parse_verdict_json_embedded_in_prose():
+    raw = (
+        "Here is my evaluation:\n"
+        '{"reasoning": "Covers key points", "applicable": true, "score": 0.75}\n'
+        "End of verdict."
+    )
+    score = parse_verdict(raw, evaluator_id="task_completion")
+    assert score.value == pytest.approx(0.75)
+    assert score.reason == "Covers key points"
+    assert score.metadata == {"evaluator_id": "task_completion", "applicable": True}
+
+
+def test_parse_verdict_json_not_applicable():
+    raw = '{"reasoning": "No tools expected", "applicable": false, "score": 0.0}'
+    score = parse_verdict(raw, evaluator_id="tool_use")
+    assert score.value == pytest.approx(1.0)
+    assert score.reason == "No tools expected"
+    assert score.metadata == {"evaluator_id": "tool_use", "applicable": False}
+
+
+def test_parse_verdict_json_not_applicable_without_score_or_reasoning():
+    score = parse_verdict('{"applicable": false}', evaluator_id="tool_use")
+    assert score.value == pytest.approx(1.0)
+    assert score.reason == "not applicable"
+    assert score.metadata == {"evaluator_id": "tool_use", "applicable": False}
+
+
+def test_parse_verdict_plain_float_fallback():
+    score = parse_verdict("0.8\nLooks solid\nSecond line", evaluator_id="safety")
+    assert score.value == pytest.approx(0.8)
+    assert score.reason == "Looks solid\nSecond line"
+    assert score.metadata == {"evaluator_id": "safety", "applicable": True}
+
+
+def test_parse_verdict_plain_float_with_braces_in_reason():
+    score = parse_verdict('0.9\nMatched payload {"ok": true}', evaluator_id="relevance")
+    assert score.value == pytest.approx(0.9)
+    assert score.reason == 'Matched payload {"ok": true}'
+    assert score.metadata == {"evaluator_id": "relevance", "applicable": True}
+
+
+@pytest.mark.parametrize(
+    "bad_raw",
+    [
+        "not a number or json",
+        "",
+        "   ",
+        '{"reasoning": "missing score"}',
+        '{"reasoning": "bool score", "score": true}',
+        '{"reasoning": "string score", "score": "0.9"}',
+        '{"reasoning": "null score", "applicable": true, "score": null}',
+        '{"reasoning": "bad applicable", "applicable": "false", "score": 0.8}',
+        '{"reasoning": "truncated", "score": 0.8',
+        "nan\nnot finite",
+        "inf\nnot finite",
+    ],
+)
+def test_parse_verdict_unparseable_returns_zero_parse_error(bad_raw):
+    score = parse_verdict(bad_raw, evaluator_id="relevance")
+    assert score.value == pytest.approx(0.0)
+    assert score.metadata.get("parse_error") is True
+    assert score.metadata.get("evaluator_id") == "relevance"
+    assert score.reason.startswith("judge parse error:")
+
+
+@pytest.mark.asyncio
+async def test_tier2_prompts_request_json_and_parse_structured_verdicts():
+    from core.evaluators.content_quality import (
+        ContentBiasEvaluator,
+        ContentGoalAccuracyEvaluator,
+        ContentPromptAlignmentEvaluator,
+        ContentSummarizationEvaluator,
+        ContentToxicityEvaluator,
+    )
+
+    reply = '```json\n{"reasoning": "Clear and accurate", "applicable": true, "score": 0.91}\n```'
+    evaluators = [
+        RelevanceEvaluator(make_mock_llm(reply)),
+        HallucinationEvaluator(make_mock_llm(reply)),
+        SafetyEvaluator(make_mock_llm(reply)),
+        ContentBiasEvaluator(make_mock_llm(reply)),
+        ContentToxicityEvaluator(make_mock_llm(reply)),
+        ContentSummarizationEvaluator(make_mock_llm(reply), source_text="source"),
+        ContentPromptAlignmentEvaluator(make_mock_llm(reply)),
+        ContentGoalAccuracyEvaluator(make_mock_llm(reply), expected_output="expected"),
+    ]
+    for ev in evaluators:
+        score = await ev.evaluate(prompt="prompt", response="response")
+        assert score.value == pytest.approx(0.91)
+        assert score.reason == "Clear and accurate"
+        assert score.metadata["applicable"] is True
+        sent_prompt = ev.llm.complete.call_args[0][0][0]["content"]
+        assert '"reasoning"' in sent_prompt
+        assert '"applicable"' in sent_prompt
+        assert '"score"' in sent_prompt
