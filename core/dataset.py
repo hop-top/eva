@@ -17,6 +17,8 @@ class EvaTestCase(BaseModel):
     expected_output: str | None = None
     retrieval_context: str | None = None
     planned_steps: list[str] | None = None
+    expected_tools: list[str] | None = None
+    expected_args: dict[str, dict] | None = None
     # Unit-test code for the ``code_tests`` evaluator: one string or a list
     # of snippets (joined by newlines). Executed against the response's code.
     tests: str | list[str] | None = None
@@ -46,7 +48,8 @@ class EvaTestCase(BaseModel):
 # without invalidating stored results).
 CASE_HASH_FIELDS = (
     "id", "input", "expected_output", "retrieval_context",
-    "planned_steps", "tests", "supersedes", "tools", "tool_choice", "stdio",
+    "planned_steps", "expected_tools", "expected_args",
+    "tests", "supersedes", "tools", "tool_choice", "stdio",
 )
 
 
