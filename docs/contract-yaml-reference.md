@@ -40,6 +40,7 @@ retry_policy:
 | `evaluators` | `list` | No | List of evaluators to run against the agent's response. |
 | `retry_policy` | `object` | No | Configuration for retrying failed interactions. |
 | `prompt_field` | `string` | No | Request-body field holding the prompt for judge evaluators. See [Judge prompt](#judge-prompt-prompt_field). |
+| `history_field` | `string` | No | Request-body field holding conversation turns (`[{"role", "content"}]`) for multi-turn judge evaluators. See [Conversation history](#conversation-history-history_field). |
 
 ---
 
@@ -102,6 +103,55 @@ evaluators:
 
 See [Judge evaluators in the gateway](llm-evaluators.md#judge-evaluators-in-the-gateway)
 for configuration, what is skipped and why, and retry cost.
+
+---
+
+## Conversation history: `history_field`
+
+Multi-turn LLM-judge evaluators (`knowledge_retention`,
+`conversation_completeness`, `turn_relevancy`, `turn_faithfulness`,
+`role_adherence`) require conversation history. Set `history_field` to the
+top-level key of the request `body` that holds a non-empty list of
+`{"role": "system" | "user" | "assistant", "content": "..."}` objects:
+
+```yaml
+name: support_chat
+provider: http://agent:8000/chat
+prompt_field: question
+history_field: messages
+evaluators:
+  - name: knowledge_retention
+    mode: threshold
+    min_score: 0.7
+  - name: role_adherence
+    mode: threshold
+    min_score: 0.8
+    persona: "concise billing specialist"
+  - name: criteria_judge
+    mode: threshold
+    min_score: 0.75
+    criteria:
+      - id: accuracy
+        criterion: "States the correct refund policy."
+        required: true
+      - id: polite
+        criterion: "Uses a polite tone."
+        required: false
+```
+
+- Top-level key only (same lookup rule as `prompt_field`).
+- On `POST /v1/contract/invoke`, a request-level `history_field` overrides the
+  contract's `history_field`, and `persona` overrides `role_adherence`'s
+  configured `persona`.
+- On `POST /v1/contract/evaluate`, pass `messages` (and optional `persona`)
+  directly instead of `history_field`.
+- If `prompt_field` is unset or absent, multi-turn judges fall back to the last
+  `user` turn in the conversation history as the prompt.
+- If `history_field` is unset, missing, empty, or contains invalid turn items,
+  multi-turn judges are skipped with a reason in `skipped`.
+- `criteria_judge` runs wherever a prompt is supplied (standalone contract mode,
+  dataset mode, and gateway endpoints); see
+  [LLM Evaluators](llm-evaluators.md#criteria_judge-batched-multi-criterion).
 
 ---
 
