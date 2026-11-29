@@ -27,11 +27,13 @@ from core.evaluators.judge_support import (  # noqa: F401  (JUDGE_* re-exported)
     JUDGE_NEEDS,
     JUDGE_PROMPT_ONLY,
     NO_JUDGE_REASON,
+    UsageCollector,
     build_judge,
     judge_skip_reason,
     run_judge,
+    run_judge_with_usage,
 )
-from core.models import Score
+from core.models import Score, UsageRecord
 
 
 EXIT_PASS = 0
@@ -60,6 +62,8 @@ class ContractRunReport:
     skipped: list[str] = field(default_factory=list)
     # judge-based evaluators not run, as "<name>: <reason>"
     skipped_judge: list[str] = field(default_factory=list)
+    judge_tokens: int = 0
+    judge_cost_usd: float | None = None
 
     def to_json(self) -> str:
         return json.dumps(
@@ -82,6 +86,8 @@ class ContractRunReport:
                 ],
                 "skipped": self.skipped,
                 "skipped_judge": self.skipped_judge,
+                "judge_tokens": self.judge_tokens,
+                "judge_cost_usd": self.judge_cost_usd,
             },
             indent=2,
         )
@@ -143,14 +149,29 @@ NO_PROMPT_REASON = (
 )
 
 
-async def _run_judges(jobs: list[tuple[Any, str]], prompt: str):
+async def _run_judges(
+    jobs: list[tuple[Any, str]], prompt: str
+) -> tuple[list[tuple[Score, int]], list[UsageRecord]]:
     """Run judge evaluators in one event loop; a failed call yields a 0.0 Score."""
-    results = []
+    results: list[tuple[Score, int]] = []
+    usage_records: list[UsageRecord] = []
     for ev, response_text in jobs:
         t0 = time.monotonic()
-        score = await run_judge(ev, prompt, response_text)
+        score, usage = await run_judge_with_usage(ev, prompt, response_text)
         results.append((score, int((time.monotonic() - t0) * 1000)))
-    return results
+        usage_records.extend(usage)
+    return results, usage_records
+
+
+def _summarize_judge_usage(usage_records: list[UsageRecord]) -> tuple[int, float | None]:
+    judge_tokens = sum(u.total_tokens or 0 for u in usage_records)
+    if not usage_records:
+        return judge_tokens, None
+    if any(u.estimated_cost_usd is None for u in usage_records):
+        return judge_tokens, None
+    return judge_tokens, sum(
+        u.estimated_cost_usd for u in usage_records if u.estimated_cost_usd is not None
+    )
 
 
 def _outcome(ref, score: Score, dur_ms: int) -> EvaluatorOutcome:
@@ -200,6 +221,7 @@ def evaluate_contract(
     # (ref, evaluator) judge job filled in after the judge calls ran.
     slots: list[Any] = []
     jobs: list[tuple[Any, str]] = []
+    sync_judge_usage: list[UsageRecord] = []
 
     # One evaluator per ref (duplicate names with distinct configs supported —
     # e.g. two `contains` checks with different substrings). Per-evaluator
@@ -230,11 +252,19 @@ def evaluate_contract(
             jobs.append((ev, response_text))
             continue
         t0 = time.monotonic()
-        score: Score = ev.run(response_text)
+        with UsageCollector(ev) as collector:
+            score: Score = ev.run(response_text)
+        sync_judge_usage.extend(collector.to_usage_records())
         dur_ms = int((time.monotonic() - t0) * 1000)
         slots.append(_outcome(ref, score, dur_ms))
 
-    judged = asyncio.run(_run_judges(jobs, prompt)) if jobs else []
+    if jobs:
+        judged, async_judge_usage = asyncio.run(_run_judges(jobs, prompt))
+    else:
+        judged, async_judge_usage = [], []
+    judge_tokens, judge_cost_usd = _summarize_judge_usage(
+        sync_judge_usage + async_judge_usage
+    )
     outcomes: list[EvaluatorOutcome] = []
     for slot in slots:
         if isinstance(slot, EvaluatorOutcome):
@@ -253,6 +283,8 @@ def evaluate_contract(
         outcomes=outcomes,
         skipped=skipped,
         skipped_judge=skipped_judge,
+        judge_tokens=judge_tokens,
+        judge_cost_usd=judge_cost_usd,
     )
 
 

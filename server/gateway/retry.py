@@ -3,7 +3,7 @@ from __future__ import annotations
 import asyncio
 from dataclasses import dataclass, field
 from typing import Any, Awaitable, Callable
-from core.models import Contract
+from core.models import Contract, UsageRecord
 from server.gateway.evaluator import evaluate_response, EvaluationResult
 
 
@@ -50,6 +50,7 @@ async def retry_with_hint(
     body = dict(initial_body)
     eval_result = None
     response_text = ""
+    accumulated_judge_usage: list[UsageRecord] = []
 
     for attempt in range(1, max_attempts + 1):
         if attempt > 1 and policy.hint:
@@ -65,8 +66,10 @@ async def retry_with_hint(
             context={**context, "attempt": attempt},
             evaluator_map=evaluator_map,
         )
+        accumulated_judge_usage.extend(eval_result.judge_usage)
 
         if eval_result.passed:
+            eval_result.judge_usage = accumulated_judge_usage
             return RetryResult(
                 response_text=response_text,
                 attempts=attempt,
@@ -75,6 +78,8 @@ async def retry_with_hint(
                 eval_result=eval_result,
             )
 
+    if eval_result is not None:
+        eval_result.judge_usage = accumulated_judge_usage
     raise RetryExhausted(
         attempts=max_attempts,
         violations=eval_result.violations if eval_result else [],

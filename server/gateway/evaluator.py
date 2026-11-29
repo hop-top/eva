@@ -3,8 +3,8 @@ from __future__ import annotations
 import time
 from dataclasses import dataclass, field
 from typing import Any
-from core.evaluators.judge_support import run_judge
-from core.models import Contract, Result, Score
+from core.evaluators.judge_support import UsageCollector, run_judge_with_usage
+from core.models import Contract, Result, Score, UsageRecord
 
 
 @dataclass
@@ -24,6 +24,7 @@ class EvaluationResult:
     passed: bool
     violations: list[dict] = field(default_factory=list)
     results: list[Result] = field(default_factory=list)
+    judge_usage: list[UsageRecord] = field(default_factory=list)
 
 
 async def evaluate_response(
@@ -38,6 +39,7 @@ async def evaluate_response(
 
     violations: list[dict] = []
     results: list[Result] = []
+    judge_usage: list[UsageRecord] = []
 
     for ref in contract.evaluators:
         evaluator = evaluator_map.get(ref.name)
@@ -47,11 +49,14 @@ async def evaluate_response(
 
         t0 = time.monotonic()
         if isinstance(evaluator, JudgeJob):
-            score: Score = await run_judge(
+            score, usage = await run_judge_with_usage(
                 evaluator.evaluator, evaluator.prompt, response_text
             )
+            judge_usage.extend(usage)
         else:
-            score = evaluator.run(response_text)
+            with UsageCollector(evaluator) as collector:
+                score: Score = evaluator.run(response_text)
+            judge_usage.extend(collector.to_usage_records())
         duration_ms = int((time.monotonic() - t0) * 1000)
 
         result = Result(
@@ -78,4 +83,5 @@ async def evaluate_response(
         passed=len(violations) == 0,
         violations=violations,
         results=results,
+        judge_usage=judge_usage,
     )

@@ -599,19 +599,40 @@ def list_failures(
     ]
 
 
+def _empty_usage_bucket() -> dict[str, float]:
+    return {
+        "prompt_tokens": 0,
+        "completion_tokens": 0,
+        "total_tokens": 0,
+        "estimated_cost_usd": 0.0,
+        "priced_records": 0,
+        "unpriced_records": 0,
+    }
+
+
+def _accumulate_usage(bucket: dict[str, float], ur: UsageRecordRecord) -> None:
+    bucket["prompt_tokens"] += ur.prompt_tokens or 0
+    bucket["completion_tokens"] += ur.completion_tokens or 0
+    bucket["total_tokens"] += ur.total_tokens or 0
+    bucket["estimated_cost_usd"] += ur.estimated_cost_usd or 0.0
+    cost_key = "priced_records" if ur.estimated_cost_usd is not None else "unpriced_records"
+    bucket[cost_key] += 1
+
+
 def usage_report(
     storage: SqliteStorage,
     *,
     dataset: Optional[str] = None,
     target: Optional[str] = None,
 ) -> dict:
-    """Aggregate token and cost totals, with per-model breakdown.
+    """Aggregate token and cost totals, with per-model and per-scope breakdowns.
 
     Filters on InvocationRecord.dataset / target when supplied.
     Returns:
         totals: {prompt_tokens, completion_tokens, total_tokens, estimated_cost_usd,
                  priced_records, unpriced_records}  (cost sums priced records only)
         by_model: {model -> same shape}
+        by_scope: {scope -> same shape}
         invocation_count: int
     """
     with Session(storage.engine) as session:
@@ -637,43 +658,27 @@ def usage_report(
             ur_rows = session.exec(select(UsageRecordRecord)).all()
             inv_count = len(session.exec(select(InvocationRecord)).all())
 
-    totals: dict[str, float] = {
-        "prompt_tokens": 0,
-        "completion_tokens": 0,
-        "total_tokens": 0,
-        "estimated_cost_usd": 0.0,
-        "priced_records": 0,
-        "unpriced_records": 0,
-    }
+    totals = _empty_usage_bucket()
     by_model: dict[str, dict[str, float]] = {}
+    by_scope: dict[str, dict[str, float]] = {}
 
     for ur in ur_rows:
-        totals["prompt_tokens"] += ur.prompt_tokens or 0
-        totals["completion_tokens"] += ur.completion_tokens or 0
-        totals["total_tokens"] += ur.total_tokens or 0
-        totals["estimated_cost_usd"] += ur.estimated_cost_usd or 0.0
-        cost_key = "priced_records" if ur.estimated_cost_usd is not None else "unpriced_records"
-        totals[cost_key] += 1
+        _accumulate_usage(totals, ur)
 
         m = ur.model
         if m not in by_model:
-            by_model[m] = {
-                "prompt_tokens": 0,
-                "completion_tokens": 0,
-                "total_tokens": 0,
-                "estimated_cost_usd": 0.0,
-                "priced_records": 0,
-                "unpriced_records": 0,
-            }
-        by_model[m][cost_key] += 1
-        by_model[m]["prompt_tokens"] += ur.prompt_tokens or 0
-        by_model[m]["completion_tokens"] += ur.completion_tokens or 0
-        by_model[m]["total_tokens"] += ur.total_tokens or 0
-        by_model[m]["estimated_cost_usd"] += ur.estimated_cost_usd or 0.0
+            by_model[m] = _empty_usage_bucket()
+        _accumulate_usage(by_model[m], ur)
+
+        scope = ur.scope or "unknown"
+        if scope not in by_scope:
+            by_scope[scope] = _empty_usage_bucket()
+        _accumulate_usage(by_scope[scope], ur)
 
     return {
         "totals": totals,
         "by_model": by_model,
+        "by_scope": by_scope,
         "invocation_count": inv_count,
     }
 
