@@ -17,6 +17,7 @@ class JudgeJob:
 
     evaluator: Any
     prompt: str
+    context: dict[str, Any] = field(default_factory=dict)
 
 
 @dataclass
@@ -50,7 +51,10 @@ async def evaluate_response(
         t0 = time.monotonic()
         if isinstance(evaluator, JudgeJob):
             score, usage = await run_judge_with_usage(
-                evaluator.evaluator, evaluator.prompt, response_text
+                evaluator.evaluator,
+                evaluator.prompt,
+                response_text,
+                **evaluator.context,
             )
             judge_usage.extend(usage)
         elif getattr(evaluator, "needs_llm", False) and callable(

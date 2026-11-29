@@ -265,3 +265,20 @@ def test_multi_turn_sets_and_skip_reasons():
             )
             is None
         )
+        assert missing_input_reason(name, {}, "the gateway", has_history=True) is None
+        assert (
+            judge_skip_reason(
+                name, {}, _err(name), _Adapter(), "the gateway", has_history=True
+            )
+            is None
+        )
+        assert (
+            judge_skip_reason(name, {}, _err(name), None, "the gateway", has_history=True)
+            == NO_JUDGE_REASON
+        )
+    assert (
+        judge_skip_reason(
+            "ragas", {}, _err("ragas"), _Adapter(), "the gateway", has_history=True
+        )
+        is not None
+    )
