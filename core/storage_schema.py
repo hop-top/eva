@@ -5,6 +5,7 @@ The schema version is a line of its own, not the package version:
 * ``1.0.0``: before ``runrecord.skipped_json`` existed
 * ``1.1.0``: adds ``runrecord.skipped_json`` (nullable text, JSON list)
 * ``1.2.0``: adds ``invocationrecord.attempt_index`` and ``runrecord`` repeat/pass@k columns
+* ``1.3.0``: adds ``invocationrecord.transcript_artifact_id``, ``evaluatorresultrecord.turn_index``, and ``toolcallrecord.turn_index``
 
 ``SqliteStorage`` calls :func:`migrate_sqlite` right after ``create_all`` on
 every open. The version is recorded by hop-top-kit's migrator in
@@ -29,11 +30,16 @@ TOOL = "eva"
 SCHEMA = "state"  # driver name; also Migration.schema
 BASE_VERSION = "1.0.0"
 V1_1_0 = "1.1.0"
-SCHEMA_VERSION = "1.2.0"
+V1_2_0 = "1.2.0"
+SCHEMA_VERSION = "1.3.0"
 RUNS_TABLE = "runrecord"
 INVOCATIONS_TABLE = "invocationrecord"
+EVALUATOR_RESULTS_TABLE = "evaluatorresultrecord"
+TOOL_CALLS_TABLE = "toolcallrecord"
 SKIPPED_COLUMN = "skipped_json"
 ATTEMPT_INDEX_COLUMN = "attempt_index"
+TRANSCRIPT_ARTIFACT_COLUMN = "transcript_artifact_id"
+TURN_INDEX_COLUMN = "turn_index"
 RUN_REPEAT_COLUMNS: tuple[tuple[str, str], ...] = (
     ("repeat", "INTEGER DEFAULT 1"),
     ("k", "INTEGER DEFAULT 1"),
@@ -83,9 +89,16 @@ def _baseline(db_path: Path):
         inv_cols = _table_columns(db_path, INVOCATIONS_TABLE)
         has_run_repeat = all(col in run_cols for col, _ in RUN_REPEAT_COLUMNS)
         has_attempt_idx = (not inv_cols) or (ATTEMPT_INDEX_COLUMN in inv_cols)
-        if has_run_repeat and has_attempt_idx:
+        if not (has_run_repeat and has_attempt_idx):
+            return V1_1_0
+        er_cols = _table_columns(db_path, EVALUATOR_RESULTS_TABLE)
+        tc_cols = _table_columns(db_path, TOOL_CALLS_TABLE)
+        has_transcript = (not inv_cols) or (TRANSCRIPT_ARTIFACT_COLUMN in inv_cols)
+        has_er_turn = (not er_cols) or (TURN_INDEX_COLUMN in er_cols)
+        has_tc_turn = (not tc_cols) or (TURN_INDEX_COLUMN in tc_cols)
+        if has_transcript and has_er_turn and has_tc_turn:
             return SCHEMA_VERSION
-        return V1_1_0
+        return V1_2_0
 
     return baseline
 
@@ -156,6 +169,63 @@ def _verify_repeat_columns(db_path: Path) -> None:
             raise RuntimeError(f"{RUNS_TABLE}.{col} missing after migration")
 
 
+def _add_conversation_columns(db_path: Path) -> None:
+    """1.2.0 -> 1.3.0, in one transaction; safe to run twice."""
+    conn = sqlite3.connect(db_path, isolation_level=None)
+    try:
+        conn.execute("BEGIN IMMEDIATE")
+        try:
+            inv_cols = {
+                r[1] for r in conn.execute(f"PRAGMA table_info({INVOCATIONS_TABLE})")
+            }
+            if inv_cols and TRANSCRIPT_ARTIFACT_COLUMN not in inv_cols:
+                conn.execute(
+                    f"ALTER TABLE {INVOCATIONS_TABLE} "
+                    f"ADD COLUMN {TRANSCRIPT_ARTIFACT_COLUMN} TEXT"
+                )
+            er_cols = {
+                r[1]
+                for r in conn.execute(f"PRAGMA table_info({EVALUATOR_RESULTS_TABLE})")
+            }
+            if er_cols and TURN_INDEX_COLUMN not in er_cols:
+                conn.execute(
+                    f"ALTER TABLE {EVALUATOR_RESULTS_TABLE} "
+                    f"ADD COLUMN {TURN_INDEX_COLUMN} INTEGER"
+                )
+            tc_cols = {
+                r[1] for r in conn.execute(f"PRAGMA table_info({TOOL_CALLS_TABLE})")
+            }
+            if tc_cols and TURN_INDEX_COLUMN not in tc_cols:
+                conn.execute(
+                    f"ALTER TABLE {TOOL_CALLS_TABLE} "
+                    f"ADD COLUMN {TURN_INDEX_COLUMN} INTEGER"
+                )
+            conn.execute("COMMIT")
+        except BaseException:
+            conn.execute("ROLLBACK")
+            raise
+    finally:
+        conn.close()
+
+
+def _verify_conversation_columns(db_path: Path) -> None:
+    inv_cols = _table_columns(db_path, INVOCATIONS_TABLE)
+    if inv_cols and TRANSCRIPT_ARTIFACT_COLUMN not in inv_cols:
+        raise RuntimeError(
+            f"{INVOCATIONS_TABLE}.{TRANSCRIPT_ARTIFACT_COLUMN} missing after migration"
+        )
+    er_cols = _table_columns(db_path, EVALUATOR_RESULTS_TABLE)
+    if er_cols and TURN_INDEX_COLUMN not in er_cols:
+        raise RuntimeError(
+            f"{EVALUATOR_RESULTS_TABLE}.{TURN_INDEX_COLUMN} missing after migration"
+        )
+    tc_cols = _table_columns(db_path, TOOL_CALLS_TABLE)
+    if tc_cols and TURN_INDEX_COLUMN not in tc_cols:
+        raise RuntimeError(
+            f"{TOOL_CALLS_TABLE}.{TURN_INDEX_COLUMN} missing after migration"
+        )
+
+
 def _registry(db_path: Path) -> Registry:
     reg = Registry()
     reg.register(
@@ -168,10 +238,18 @@ def _registry(db_path: Path) -> Registry:
     )
     reg.register(
         Migration(
-            SCHEMA_VERSION,
+            V1_2_0,
             SCHEMA,
             up=lambda: _add_repeat_columns(db_path),
             verify=lambda: _verify_repeat_columns(db_path),
+        )
+    )
+    reg.register(
+        Migration(
+            SCHEMA_VERSION,
+            SCHEMA,
+            up=lambda: _add_conversation_columns(db_path),
+            verify=lambda: _verify_conversation_columns(db_path),
         )
     )
     return reg

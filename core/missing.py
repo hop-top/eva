@@ -14,14 +14,15 @@ from dataclasses import dataclass, field
 from core.adapters import CaseResultStore
 from core.case_results import hash_of
 from core.categories import case_labels
-from core.dataset import Dataset, EvaTestCase, case_hash
+from core.dataset import ConversationDataset, Dataset, EvaTestCase, case_hash
+from core.models import ConversationTestCase
 
 
 @dataclass
 class MissingSelection:
     scored: int  # cases the dataset runs (superseded ones excluded)
     missing: int  # of those, missing for the target, after the category filter
-    selected: list[EvaTestCase] = field(default_factory=list)  # after the limit
+    selected: list[EvaTestCase] | list[ConversationTestCase] = field(default_factory=list)  # after the limit
 
     @property
     def ids(self) -> list[str]:
@@ -29,7 +30,7 @@ class MissingSelection:
 
 
 def select_missing(
-    dataset: Dataset,
+    dataset: Dataset | ConversationDataset,
     storage: object,
     category: str | None = None,
     limit: int | None = None,

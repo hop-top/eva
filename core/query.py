@@ -65,6 +65,7 @@ def _inv_record_to_model(r: InvocationRecord) -> Invocation:
         request_artifact_id=r.request_artifact_id,
         response_artifact_id=r.response_artifact_id,
         retrieval_artifact_id=r.retrieval_artifact_id,
+        transcript_artifact_id=r.transcript_artifact_id,
         metadata_json=r.metadata_json,
         attempt_index=r.attempt_index if r.attempt_index is not None else 0,
     )
@@ -82,6 +83,7 @@ def _er_record_to_model(r: EvaluatorResultRecord) -> EvaluatorResult:
         reason=r.reason,
         duration_ms=r.duration_ms,
         metadata_json=r.metadata_json,
+        turn_index=r.turn_index,
     )
 
 
@@ -111,6 +113,7 @@ def _tc_record_to_model(r: ToolCallRecord) -> ToolCall:
         span_id=r.span_id,
         metadata_json=r.metadata_json,
         raw_args=_raw_args(r.metadata_json),
+        turn_index=r.turn_index,
     )
 
 
@@ -290,6 +293,7 @@ def get_invocation_detail(
             inv_rec.request_artifact_id,
             inv_rec.response_artifact_id,
             inv_rec.retrieval_artifact_id,
+            inv_rec.transcript_artifact_id,
         ):
             if aid:
                 artifact_ids.add(aid)
