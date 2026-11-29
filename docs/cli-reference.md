@@ -48,6 +48,7 @@ Loads a dataset of test cases and calls a live agent for each.
 | `--dry-run` | Optional. Print the case ids that would run and exit `0`: no target call, nothing stored. |
 | `--repeat N` | Optional. Run each scored case `N` times (default `1`) and report `pass@1`, `pass@k`, and `pass^k`. `N < 1`: exit `2`. |
 | `--k K` | Optional. `k` for `pass@k` and `pass^k` (default: `--repeat`; requires `1 <= k <= repeat`, else exit `2`). |
+| `--plugin PATH` | Optional (repeatable). Load custom evaluator plugin file(s) from `PATH` instead of default `./plugins.py`. Missing or invalid plugin: exit `2`. Dataset mode only. |
 | `--format` | Optional. `text` (default) or `json`. |
 
 ```bash
@@ -56,6 +57,9 @@ eva run --dataset evals/my_suite.yaml --target http://localhost:8000/chat
 # Chat target: call an OpenAI-compatible model directly
 eva run --dataset evals/coding.yaml --no-tui \
   --provider openai --base-url http://localhost:12000/v1 --model my-local-model
+
+# Custom evaluator plugin file outside the current working directory
+eva run --dataset evals/my_suite.yaml --plugin path/to/plugins.py --no-tui
 
 # Repeated runs for pass@k / pass^k reliability metrics
 eva run --dataset evals/my_suite.yaml --repeat 5 --k 3 --format json

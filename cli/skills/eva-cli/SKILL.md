@@ -44,5 +44,6 @@ Observe commands read `.eva/state.db` in the current directory; another file: `-
 
 - Judge evaluators (`relevance`, `tone`, `safety`, ...) need a judge model (`EVA_JUDGE_MODEL`) and, in standalone mode, `--prompt` or `--prompt-file`. Without them they are listed under `skipped_judge` and leave the exit code alone: a skipped judge is not a pass.
 - `eva init` writes `evals/`, `plugins.py`, `.env` and `eva.yaml` into the current directory; run it only in a fresh one.
+- Dataset `run` loads `./plugins.py` by default; pass `--plugin <path>` (repeatable, dataset mode only) to load plugin files elsewhere (`eva run --dataset suite.yaml --plugin path/to/plugins.py --no-tui`).
 - `eva serve --no-auth` opens every route to anyone who can reach the port: pair it with `--host 127.0.0.1`, for local work.
 - `--api-key-env` takes the name of an environment variable holding the key, so the key stays out of the command line.
