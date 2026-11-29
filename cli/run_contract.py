@@ -31,6 +31,7 @@ from core.evaluators.judge_support import (  # noqa: F401  (JUDGE_* re-exported)
     judge_skip_reason,
     run_judge,
 )
+from core.evaluators.prose_assertion import ProseAssertionEvaluator
 from core.models import Score
 
 
@@ -229,12 +230,26 @@ def evaluate_contract(
             slots.append((ref, len(jobs)))
             jobs.append((ev, response_text))
             continue
+        if isinstance(ev, ProseAssertionEvaluator) and ev.needs_llm:
+            effective_adapter = (
+                llm_adapter if llm_adapter is not None else ev.llm_adapter
+            )
+            if effective_adapter is None:
+                skipped_judge.append(f"{ref.name}: {NO_JUDGE_REASON}")
+                continue
+            ev, why = build_judge(factory, cfg, effective_adapter)
+            if why is not None:
+                skipped_judge.append(f"{ref.name}: {why}")
+                continue
+            slots.append((ref, len(jobs)))
+            jobs.append((ev, response_text))
+            continue
         t0 = time.monotonic()
         score: Score = ev.run(response_text)
         dur_ms = int((time.monotonic() - t0) * 1000)
         slots.append(_outcome(ref, score, dur_ms))
 
-    judged = asyncio.run(_run_judges(jobs, prompt)) if jobs else []
+    judged = asyncio.run(_run_judges(jobs, prompt or "")) if jobs else []
     outcomes: list[EvaluatorOutcome] = []
     for slot in slots:
         if isinstance(slot, EvaluatorOutcome):

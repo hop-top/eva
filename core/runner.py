@@ -22,7 +22,11 @@ from core.case_results import build_record
 from core.costing import estimate_cost, provider_of, usage_from_reply
 from core.dataset import Dataset, case_hash
 from core.evaluators.errors import JudgeAdapterRequired, build_evaluator
-from core.evaluators.judge_support import case_missing_input_reason, run_judge
+from core.evaluators.judge_support import (
+    NO_JUDGE_REASON,
+    case_missing_input_reason,
+    run_judge,
+)
 from core.events import EventSink, NullEventSink
 from core.models import (
     Artifact, EvaluatorResult, Invocation, Result, Run, Score, UsageRecord,
@@ -257,6 +261,12 @@ class Runner:
             except JudgeAdapterRequired as e:
                 run_skipped.append(f"{name}: {e}")
                 continue
+            if (
+                getattr(instance, "needs_llm", False)
+                and getattr(instance, "llm_adapter", None) is None
+            ):
+                run_skipped.append(f"{name}: {NO_JUDGE_REASON}")
+                continue
             builtin_specs.append((cfg_dict, instance))
 
         is_sequential = self.concurrency_mode == "sequential" or self.max_workers == 1
@@ -349,7 +359,11 @@ class Runner:
                         score = await asyncio.to_thread(
                             run_case, response, test.model_dump()
                         )
-                    elif callable(evaluate) and asyncio.iscoroutinefunction(evaluate):
+                    elif (
+                        callable(evaluate)
+                        and asyncio.iscoroutinefunction(evaluate)
+                        and getattr(instance, "needs_llm", True)
+                    ):
                         judge_ctx = {
                             k: v
                             for k, v in eval_ctx.items()
