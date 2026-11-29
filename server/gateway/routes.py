@@ -7,16 +7,21 @@ from datetime import datetime, timezone
 from typing import Any
 from fastapi import APIRouter, HTTPException
 from fastapi.responses import JSONResponse
-from pydantic import BaseModel, Field, model_validator
+from pydantic import BaseModel, Field, ValidationError, model_validator
 from core.evaluators.builtin import BUILTIN_EVALUATOR_FACTORIES
 from core.evaluators.errors import EvaluatorConfigError, JudgeAdapterRequired, build_evaluator
-from core.evaluators.judge_support import NO_JUDGE_REASON, build_judge, judge_skip_reason
+from core.evaluators.judge_support import (
+    JUDGE_MULTI_TURN,
+    NO_JUDGE_REASON,
+    build_judge,
+    judge_skip_reason,
+)
 from core.evaluators.prose_assertion import ProseAssertionEvaluator
 from core.costing import estimate_cost, provider_of
 from core.events import EventSink, NullEventSink
 from core.models import (
     Artifact, Contract, EvaluatorResult, Invocation,
-    RetryPolicy, EvaluatorRef, UsageRecord,
+    RetryPolicy, EvaluatorRef, Turn, UsageRecord,
 )
 from server.gateway.proxy import forward_request, ProxyError
 from server.gateway.evaluator import JudgeJob
@@ -168,6 +173,8 @@ class ProxyRequest(BaseModel):
     hint: str | None = None
     backoff_ms: int = 0
     prompt_field: str | None = None
+    history_field: str | None = None
+    persona: str | None = None
 
 
 def _build_evaluator_map(specs: list[EvaluatorSpec]) -> dict:
@@ -189,6 +196,7 @@ def _build_evaluator_map(specs: list[EvaluatorSpec]) -> dict:
 
 
 NO_PROMPT_FIELD_REASON = "judge evaluators need the request prompt: set prompt_field"
+NO_HISTORY_FIELD_REASON = "needs conversation history: set history_field"
 _RUNNER = "the gateway"
 
 
@@ -204,34 +212,91 @@ def _prompt_skip(prompt_field: str | None, body: dict) -> tuple[str | None, str 
     return value, None
 
 
+def _history_skip(
+    history_field: str | None, body: dict
+) -> tuple[list[dict[str, str]] | None, str | None]:
+    """``(normalized_history, None)`` or ``(None, skip reason)`` for multi-turn judges."""
+    if not history_field:
+        return None, NO_HISTORY_FIELD_REASON
+    if history_field not in body:
+        return None, f"request body has no field '{history_field}'"
+    value = body[history_field]
+    if not isinstance(value, list):
+        return None, f"request body field '{history_field}' is not a list"
+    if not value:
+        return None, f"request body field '{history_field}' is empty"
+    normalized: list[dict[str, str]] = []
+    for idx, item in enumerate(value):
+        if not isinstance(item, dict):
+            return (
+                None,
+                f"request body field '{history_field}' item {idx} is not an object",
+            )
+        try:
+            turn = Turn.model_validate(item)
+        except ValidationError:
+            return (
+                None,
+                f"request body field '{history_field}' item {idx} is not a valid turn",
+            )
+        normalized.append({"role": turn.role, "content": turn.content})
+    return normalized, None
+
+
+def _last_user_prompt(conversation_history: list[dict[str, str]]) -> str | None:
+    for turn in reversed(conversation_history):
+        if turn.get("role") == "user" and turn.get("content"):
+            return turn["content"]
+    return None
+
+
 def _build_request_evaluators(
     specs: list[EvaluatorSpec],
     prompt_field: str | None = None,
     body: dict | None = None,
+    *,
+    history_field: str | None = None,
+    persona: str | None = None,
 ) -> tuple[dict, list[dict]]:
     """Build the evaluator map and the judge evaluators skipped for this request.
 
     Judge evaluators run when a judge is configured, they need nothing beyond
-    (prompt, response) and ``body[prompt_field]`` is a string; otherwise they
-    are skipped with a reason, never an error. A bad evaluator config raises
-    ``EvaluatorConfigError``.
+    (prompt, response) and ``body[prompt_field]`` is a string; multi-turn judge
+    evaluators run when ``body[history_field]`` is a valid non-empty turn list;
+    otherwise they are skipped with a reason, never an error. A bad evaluator
+    config raises ``EvaluatorConfigError``.
     """
-    prompt, prompt_why = _prompt_skip(prompt_field, body or {})
-    return build_evaluators_for_prompt(specs, prompt, prompt_why)
+    body_dict = body or {}
+    prompt, prompt_why = _prompt_skip(prompt_field, body_dict)
+    conversation_history, history_why = _history_skip(history_field, body_dict)
+    return build_evaluators_for_prompt(
+        specs,
+        prompt,
+        prompt_why,
+        conversation_history=conversation_history,
+        history_why=history_why,
+        persona=persona,
+    )
 
 
 def build_evaluators_for_prompt(
     specs: list[EvaluatorSpec],
     prompt: str | None,
     prompt_why: str | None,
+    *,
+    conversation_history: list[dict[str, str]] | None = None,
+    history_why: str | None = None,
+    persona: str | None = None,
 ) -> tuple[dict, list[dict]]:
     """`_build_request_evaluators` for a prompt already resolved by the caller.
 
     ``prompt_why`` is the skip reason for prompt-needing judges when ``prompt``
-    is None.
+    is None. ``history_why`` is the skip reason for multi-turn judges when
+    ``conversation_history`` is missing or invalid.
     """
     evaluator_map: dict = {}
     skipped: list[dict] = []
+    has_history = bool(conversation_history)
     for spec in specs:
         factory = _BUILTIN_EVALUATOR_FACTORIES.get(spec.name)
         if not factory:
@@ -259,7 +324,44 @@ def build_evaluators_for_prompt(
             else:
                 evaluator_map[spec.name] = ev
             continue
-        why = judge_skip_reason(spec.name, spec.config, err, _judge_adapter, _RUNNER)
+        if spec.name in JUDGE_MULTI_TURN:
+            why = judge_skip_reason(
+                spec.name,
+                spec.config,
+                err,
+                _judge_adapter,
+                _RUNNER,
+                has_history=has_history,
+            )
+            if not has_history and _judge_adapter is not None:
+                why = history_why or "needs conversation history"
+            if why is None and conversation_history:
+                cfg = dict(spec.config)
+                if spec.name == "role_adherence" and persona:
+                    cfg["persona"] = persona
+                ev, why = build_judge(factory, cfg, _judge_adapter)
+                if ev is not None:
+                    judge_prompt = (
+                        prompt
+                        if prompt is not None
+                        else (_last_user_prompt(conversation_history) or "")
+                    )
+                    evaluator_map[spec.name] = JudgeJob(
+                        ev,
+                        judge_prompt,
+                        context={"conversation_history": conversation_history},
+                    )
+            if why is not None:
+                skipped.append({"evaluator": spec.name, "reason": why})
+            continue
+        why = judge_skip_reason(
+            spec.name,
+            spec.config,
+            err,
+            _judge_adapter,
+            _RUNNER,
+            has_history=has_history,
+        )
         if why is None:
             why = prompt_why
         if why is None:
@@ -453,7 +555,11 @@ async def proxy(req: ProxyRequest) -> Any:
         context = {"request_id": request_id, "trace_id": trace_id, "event_sink": sink}
         try:
             evaluator_map, skipped = _build_request_evaluators(
-                req.evaluators, req.prompt_field, req.body
+                req.evaluators,
+                req.prompt_field,
+                req.body,
+                history_field=req.history_field,
+                persona=req.persona,
             )
         except EvaluatorConfigError as exc:
             raise HTTPException(status_code=422, detail=str(exc))
@@ -463,6 +569,7 @@ async def proxy(req: ProxyRequest) -> Any:
             provider=req.target,
             request_schema={},
             prompt_field=req.prompt_field,
+            history_field=req.history_field,
             evaluators=[
                 EvaluatorRef(name=s.name, mode=s.mode, min_score=s.min_score)
                 for s in req.evaluators
@@ -558,6 +665,8 @@ async def proxy(req: ProxyRequest) -> Any:
 class InvokeRequest(BaseModel):
     contract: str
     body: dict = Field(default_factory=dict)
+    history_field: str | None = None
+    persona: str | None = None
 
 
 @router.post("/contract/invoke")
@@ -598,8 +707,15 @@ async def contract_invoke(req: InvokeRequest) -> Any:
         #   context["event_sink"].emit_tool_call(tool_name, args, ...)
         invoke_sink = EventSink()
         context = {"request_id": request_id, "trace_id": trace_id, "event_sink": invoke_sink}
+        history_field = (
+            req.history_field if req.history_field is not None else contract.history_field
+        )
         evaluator_map, skipped = _build_request_evaluators(
-            contract_evaluator_specs(contract), contract.prompt_field, req.body
+            contract_evaluator_specs(contract),
+            contract.prompt_field,
+            req.body,
+            history_field=history_field,
+            persona=req.persona,
         )
 
         async def call_agent(body: dict) -> str:

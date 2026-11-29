@@ -15,6 +15,7 @@ from fastapi import HTTPException
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field
 
+from core.models import Turn
 from server.gateway.evaluator import evaluate_response
 
 NO_PROMPT_REASON = "judge evaluators need the request prompt: send prompt"
@@ -24,6 +25,19 @@ class EvaluateRequest(BaseModel):
     contract: str
     output: str | dict
     prompt: str | None = Field(default=None, min_length=1)
+    messages: list[Turn] | None = None
+    persona: str | None = None
+
+
+def _infer_prompt(prompt: str | None, messages: list[Turn] | None) -> str | None:
+    if prompt is not None:
+        return prompt
+    if not messages:
+        return None
+    for turn in reversed(messages):
+        if turn.role == "user" and turn.content:
+            return turn.content
+    return None
 
 
 def output_text(output: str | dict) -> str:
@@ -37,7 +51,7 @@ async def evaluate_output(
     req: EvaluateRequest,
     registry: Any,
     evaluator_specs: Callable[[Any], list],
-    build_evaluators: Callable[[list, str | None, str | None], tuple[dict, list[dict]]],
+    build_evaluators: Callable[..., tuple[dict, list[dict]]],
 ) -> Any:
     if registry is None:
         raise HTTPException(status_code=503, detail="Contract registry not initialized")
@@ -48,6 +62,13 @@ async def evaluate_output(
 
     from server.gateway.tracing import get_tracer, start_span
 
+    prompt = _infer_prompt(req.prompt, req.messages)
+    conversation_history = (
+        [{"role": t.role, "content": t.content} for t in req.messages]
+        if req.messages
+        else None
+    )
+
     request_id = str(uuid.uuid4())
     with start_span(
         get_tracer(),
@@ -57,8 +78,11 @@ async def evaluate_output(
         trace_id = span_ctx.trace_id
         evaluator_map, skipped = build_evaluators(
             evaluator_specs(contract),
-            req.prompt,
-            None if req.prompt is not None else NO_PROMPT_REASON,
+            prompt,
+            None if prompt is not None else NO_PROMPT_REASON,
+            conversation_history=conversation_history,
+            history_why=None if conversation_history else "needs conversation history",
+            persona=req.persona,
         )
         result = await evaluate_response(
             response_text=output_text(req.output),
