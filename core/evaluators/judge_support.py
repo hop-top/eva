@@ -37,6 +37,34 @@ JUDGE_NEEDS: dict[str, tuple[str, str | None]] = {
 
 NO_JUDGE_REASON = "no judge model configured"
 
+_NEED_CONTEXT_KEY: dict[str, str] = {
+    "tool events": "tool_events",
+    "planned steps": "planned_steps",
+    "retrieval context": "retrieval_context",
+    "expected output": "expected_output",
+}
+
+_EXTRA_CASE_NEEDS: dict[str, tuple[tuple[str, str, str | None], ...]] = {
+    "rag:contextual_recall": (("expected output", "expected_output", "expected_output"),),
+}
+
+
+def case_missing_input_reason(
+    name: str, cfg: dict, context: dict
+) -> str | None:
+    """Reason ``name`` cannot score one dataset case given ``context``, else None."""
+    need = JUDGE_NEEDS.get(name)
+    if need is None:
+        return None
+    label, cfg_key = need
+    ctx_key = _NEED_CONTEXT_KEY[label]
+    if not ((cfg_key and cfg.get(cfg_key)) or context.get(ctx_key)):
+        return f"needs {label}"
+    for extra_label, extra_ctx_key, extra_cfg_key in _EXTRA_CASE_NEEDS.get(name, ()):
+        if not ((extra_cfg_key and cfg.get(extra_cfg_key)) or context.get(extra_ctx_key)):
+            return f"needs {extra_label}"
+    return None
+
 
 def missing_input_reason(name: str, cfg: dict, runner: str) -> str | None:
     """Reason `name` cannot run from (prompt, response) alone, else None.
