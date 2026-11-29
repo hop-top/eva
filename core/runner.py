@@ -1,6 +1,7 @@
 # core/runner.py
 import asyncio
 from dataclasses import dataclass
+import inspect
 import json
 import uuid
 from datetime import datetime, timezone
@@ -20,9 +21,10 @@ from core.chat_targets import ChatResult, TargetError
 from core.adapters import CaseResultStore
 from core.case_results import build_record
 from core.costing import estimate_cost, provider_of, usage_from_reply
-from core.dataset import Dataset, case_hash
+from core.dataset import ConversationDataset, Dataset, case_hash
 from core.evaluators.errors import JudgeAdapterRequired, build_evaluator
 from core.evaluators.judge_support import (
+    JUDGE_PER_TURN,
     NO_JUDGE_REASON,
     UsageCollector,
     case_missing_input_reason,
@@ -30,7 +32,7 @@ from core.evaluators.judge_support import (
 )
 from core.events import EventSink, NullEventSink
 from core.models import (
-    Artifact, EvaluatorResult, Invocation, Result, Run, Score, UsageRecord,
+    Artifact, ConversationTestCase, EvaluatorResult, Invocation, Result, Run, Score, UsageRecord,
 )
 
 try:
@@ -219,43 +221,26 @@ class Runner:
         mean_ppk = sum(ppk_vals) / len(ppk_vals) if ppk_vals else None
         return cases, mean_p1, mean_pk, mean_ppk
 
-    async def execute(
-        self,
-        dataset: Dataset,
-        on_test_done: Callable[[], None] | None = None,
-        repeat: int = 1,
-        k: int | None = None,
-    ) -> Run:
-        repeat, k_val = self._validate_repeat_k(repeat, k)
-        started_at = datetime.now(timezone.utc)
-        run_id = str(uuid.uuid4())[:8]
-        results: list[Result] = []
-
-        # --- resolve builtin evaluators once per run ---
-        # Entries in dataset.evaluators whose name matches a builtin factory
-        # are instantiated here and scored directly, correctly paired with
-        # their own config. Entries with no factory remain "plugin configs":
-        # pluggy scores are paired against those (by Score.metadata
-        # evaluator_id when present, else positionally among themselves) —
-        # never against builtin configs, which is the old mislabeling bug.
+    def _resolve_evaluators(
+        self, evaluator_cfgs: list[dict]
+    ) -> tuple[list[tuple[dict, Any]], list[dict], list[str]]:
         builtin_specs: list[tuple[dict, Any]] = []
         plugin_cfgs: list[dict] = []
         run_skipped: list[str] = []
         factories: dict[str, Any] = {}
         from core.evaluators.pass_rules import with_default_pass_rule
+
         if self.use_builtins:
             from core.evaluators.builtin import BUILTIN_EVALUATOR_FACTORIES
+
             factories = BUILTIN_EVALUATOR_FACTORIES
-        for cfg in dataset.evaluators:
+        for cfg in evaluator_cfgs:
             cfg_dict = cfg if isinstance(cfg, dict) else {}
             name = cfg_dict.get("name")
             factory = factories.get(name) if name else None
             if factory is None:
                 plugin_cfgs.append(cfg_dict)
                 continue
-            # Invalid config (pass rule or factory) raises EvaluatorConfigError
-            # and fails the run before any target call; only a judge with no
-            # adapter is skipped.
             try:
                 cfg_dict = with_default_pass_rule(cfg_dict)
                 instance = build_evaluator(name, factory, cfg_dict, self.llm_adapter)
@@ -269,6 +254,97 @@ class Runner:
                 run_skipped.append(f"{name}: {NO_JUDGE_REASON}")
                 continue
             builtin_specs.append((cfg_dict, instance))
+        return builtin_specs, plugin_cfgs, run_skipped
+
+    async def _call_agent_turn(
+        self,
+        prompt: str,
+        target: str,
+        *,
+        messages: list[dict[str, str]],
+        tools: list[dict] | None = None,
+        tool_choice: str | dict | None = None,
+    ) -> Any:
+        kwargs: dict[str, Any] = {}
+        try:
+            params = inspect.signature(self.call_agent).parameters
+            has_var_kw = any(
+                p.kind == inspect.Parameter.VAR_KEYWORD for p in params.values()
+            )
+            if has_var_kw or "messages" in params:
+                kwargs["messages"] = messages
+            if tools:
+                if has_var_kw or "tools" in params:
+                    kwargs["tools"] = tools
+                if has_var_kw or "tool_choice" in params:
+                    kwargs["tool_choice"] = tool_choice
+        except (TypeError, ValueError):
+            kwargs["messages"] = messages
+            if tools:
+                kwargs["tools"] = tools
+                kwargs["tool_choice"] = tool_choice
+        return await self.call_agent(prompt, target, **kwargs)
+
+    def _persist_case_results(
+        self,
+        dataset: Dataset | ConversationDataset,
+        scored_tests: list[Any],
+        attempts_by_case: list[list[_AttemptRecord]],
+        cases: list[CaseOutcome],
+        run_id: str,
+        started_at: datetime,
+    ) -> None:
+        if not isinstance(self.storage, CaseResultStore):
+            return
+        for t, case_recs, outcome in zip(scored_tests, attempts_by_case, cases):
+            ok_attempts = [a for a in case_recs if not a.target_error and a.results]
+            if not ok_attempts:
+                continue
+            agg_results = [r for a in ok_attempts for r in a.results]
+            first_chat = next(
+                (a.chat for a in ok_attempts if a.chat is not None), None
+            )
+            case_rec = build_record(
+                dataset=dataset.name,
+                target_id=dataset.result_target_id,
+                case=t.id,
+                case_hash_hex=case_hash(t),
+                results=agg_results,
+                run_id=run_id,
+                at=started_at.isoformat(),
+                provider=first_chat.provider if first_chat else None,
+                model=first_chat.model if first_chat else None,
+                passed_override=outcome.passed,
+            )
+            if case_rec is not None:
+                self.storage.put_case_results([case_rec])
+
+    async def execute(
+        self,
+        dataset: Dataset | ConversationDataset,
+        on_test_done: Callable[[], None] | None = None,
+        repeat: int = 1,
+        k: int | None = None,
+    ) -> Run:
+        if isinstance(dataset, ConversationDataset):
+            return await self.execute_conversation(
+                dataset, on_test_done=on_test_done, repeat=repeat, k=k
+            )
+        repeat, k_val = self._validate_repeat_k(repeat, k)
+        started_at = datetime.now(timezone.utc)
+        run_id = str(uuid.uuid4())[:8]
+        results: list[Result] = []
+
+        # --- resolve builtin evaluators once per run ---
+        # Entries in dataset.evaluators whose name matches a builtin factory
+        # are instantiated here and scored directly, correctly paired with
+        # their own config. Entries with no factory remain "plugin configs":
+        # pluggy scores are paired against those (by Score.metadata
+        # evaluator_id when present, else positionally among themselves) —
+        # never against builtin configs, which is the old mislabeling bug.
+        builtin_specs, plugin_cfgs, run_skipped = self._resolve_evaluators(
+            dataset.evaluators
+        )
 
         is_sequential = self.concurrency_mode == "sequential" or self.max_workers == 1
         worker_count = 1 if is_sequential else self.max_workers
@@ -606,29 +682,463 @@ class Runner:
 
         # --- per-case results: one aggregate record per case; first result
         # stands, all-upstream-error and unscored cases are not recorded.
-        if isinstance(self.storage, CaseResultStore):
-            for t, case_recs, outcome in zip(scored_tests, attempts_by_case, cases):
-                ok_attempts = [a for a in case_recs if not a.target_error and a.results]
-                if not ok_attempts:
-                    continue
-                agg_results = [r for a in ok_attempts for r in a.results]
-                first_chat = next(
-                    (a.chat for a in ok_attempts if a.chat is not None), None
+        self._persist_case_results(
+            dataset, scored_tests, attempts_by_case, cases, run_id, started_at
+        )
+
+        t_end = datetime.now(timezone.utc)
+        passed = all(r.passed for r in results) if results else True
+        return Run(
+            run_id=run_id,
+            dataset=dataset.name,
+            target=dataset.target,
+            results=results,
+            started_at=started_at,
+            duration_ms=int((t_end - started_at).total_seconds() * 1000),
+            passed=passed,
+            skipped=run_skipped,
+            cases=cases,
+            categories=category_scores(cases),
+            repeat=repeat,
+            k=k_val,
+            pass_at_1=mean_p1,
+            pass_at_k=mean_pk,
+            pass_pow_k=mean_ppk,
+        )
+
+    async def execute_conversation(
+        self,
+        dataset: ConversationDataset,
+        *,
+        on_test_done: Callable[[], None] | None = None,
+        repeat: int = 1,
+        k: int | None = None,
+    ) -> Run:
+        repeat, k_val = self._validate_repeat_k(repeat, k)
+        started_at = datetime.now(timezone.utc)
+        run_id = str(uuid.uuid4())[:8]
+        results: list[Result] = []
+
+        builtin_specs, plugin_cfgs, run_skipped = self._resolve_evaluators(
+            dataset.evaluators
+        )
+        per_turn_specs = [
+            (cfg, inst) for cfg, inst in builtin_specs if cfg.get("name") in JUDGE_PER_TURN
+        ]
+        conv_specs = [
+            (cfg, inst) for cfg, inst in builtin_specs if cfg.get("name") not in JUDGE_PER_TURN
+        ]
+
+        is_sequential = self.concurrency_mode == "sequential" or self.max_workers == 1
+        worker_count = 1 if is_sequential else self.max_workers
+        sem = asyncio.Semaphore(worker_count)
+
+        def _note_skip(msg: str) -> None:
+            if msg not in run_skipped:
+                run_skipped.append(msg)
+
+        async def run_one(
+            test: ConversationTestCase, attempt_index: int
+        ) -> _AttemptRecord:
+            async with sem:
+                invocation_id = str(uuid.uuid4())
+                req_artifact_id = str(uuid.uuid4())
+                resp_artifact_id = str(uuid.uuid4())
+                transcript_artifact_id = str(uuid.uuid4())
+                invocation_sink = EventSink()
+
+                t0 = datetime.now(timezone.utc)
+                run_ctx: dict[str, Any] = {
+                    "invocation_id": invocation_id,
+                    "run_id": run_id,
+                    "test_id": test.id,
+                    "attempt_index": attempt_index,
+                    "event_sink": invocation_sink,
+                    "retrieval_context": test.retrieval_context,
+                    "expected_output": test.expected_output,
+                    "expected_tools": test.expected_tools,
+                    "expected_args": test.expected_args,
+                    "persona": test.persona,
+                    "metadata": test.metadata,
+                }
+                self.pm.hook.before_eval(test_id=test.id, context=run_ctx)
+
+                history: list[dict[str, str]] = []
+                live_turn_index = 0
+                last_prompt = ""
+                last_response = ""
+                retrieval_context = test.retrieval_context
+                agent_usage_records: list[UsageRecord] = []
+                judge_usage_records: list[UsageRecord] = []
+                last_chat: ChatResult | None = None
+                target_error: str | None = None
+                tool_step_index = 0
+                paired: list[tuple[dict, Score, int | None]] = []
+
+                for turn in test.turns:
+                    if turn.role in ("system", "assistant"):
+                        history.append({"role": turn.role, "content": turn.content})
+                        continue
+
+                    history.append({"role": "user", "content": turn.content})
+                    last_prompt = turn.content
+                    try:
+                        raw_response = await self._call_agent_turn(
+                            turn.content,
+                            dataset.target,
+                            messages=list(history),
+                            tools=test.tools,
+                            tool_choice=test.tool_choice,
+                        )
+                    except TargetError as e:
+                        target_error = str(e)
+                        break
+
+                    turn_chat: ChatResult | None = None
+                    if isinstance(raw_response, ChatResult):
+                        turn_chat = raw_response
+                        last_chat = turn_chat
+                        reply_text = turn_chat.text
+                        if turn_chat.retrieval_context is not None:
+                            retrieval_context = turn_chat.retrieval_context
+                        for call in turn_chat.tool_calls:
+                            invocation_sink.emit_tool_call(
+                                call.name,
+                                call.args,
+                                step_index=tool_step_index,
+                                raw_args=call.raw_args,
+                                turn_index=live_turn_index,
+                            )
+                            tool_step_index += 1
+                    else:
+                        reply_text = raw_response
+
+                    usage_row = self._usage_record(invocation_id, turn_chat, raw_response)
+                    if usage_row is not None:
+                        agent_usage_records.append(usage_row)
+
+                    history.append({"role": "assistant", "content": reply_text})
+                    last_response = reply_text
+
+                    prior_history = list(history[:-1])
+                    turn_eval_ctx: dict[str, Any] = {
+                        **run_ctx,
+                        "retrieval_context": retrieval_context,
+                        "conversation_history": prior_history,
+                        "turn_index": live_turn_index,
+                        "tool_events": list(invocation_sink.events),
+                    }
+                    for cfg_dict, instance in per_turn_specs:
+                        judge_ctx = {
+                            k: v
+                            for k, v in turn_eval_ctx.items()
+                            if k not in ("test", "invocation_id")
+                        }
+                        why = case_missing_input_reason(
+                            cfg_dict.get("name", ""), cfg_dict, judge_ctx
+                        )
+                        if why is not None:
+                            _note_skip(f"{test.id} ({cfg_dict.get('name')}): {why}")
+                            continue
+                        score, judge_usage = await run_judge_with_usage(
+                            instance,
+                            turn.content,
+                            reply_text,
+                            invocation_id=invocation_id,
+                            **judge_ctx,
+                        )
+                        judge_usage_records.extend(judge_usage)
+                        if score is None:
+                            continue
+                        paired.append((cfg_dict, score, live_turn_index))
+
+                    live_turn_index += 1
+
+                eval_ctx = {
+                    "test": test.model_dump(),
+                    **run_ctx,
+                    "retrieval_context": retrieval_context,
+                    "conversation_history": list(history),
+                    "tool_events": run_ctx.get(
+                        "tool_events", list(invocation_sink.events)
+                    ),
+                }
+
+                if target_error:
+                    paired.append((
+                        {"name": "target", "mode": "binary"},
+                        Score(value=0.0, reason=f"target error: {target_error}"),
+                        None,
+                    ))
+                    plugin_scores: list[Score] = []
+                else:
+                    for cfg_dict, instance in conv_specs:
+                        ev_name = cfg_dict.get("name", "")
+                        eval_instance = instance
+                        if ev_name == "role_adherence" and test.persona:
+                            from core.evaluators.llm_judge import RoleAdherenceEvaluator
+
+                            eval_instance = RoleAdherenceEvaluator(
+                                llm_adapter=getattr(instance, "llm", self.llm_adapter),
+                                persona=test.persona,
+                            )
+                        evaluate = getattr(eval_instance, "evaluate", None)
+                        run_case = getattr(eval_instance, "run_case", None)
+                        if callable(run_case):
+                            score = await asyncio.to_thread(
+                                run_case, last_response, test.model_dump()
+                            )
+                        elif (
+                            callable(evaluate)
+                            and asyncio.iscoroutinefunction(evaluate)
+                            and getattr(eval_instance, "needs_llm", True)
+                        ):
+                            judge_ctx = {
+                                k: v
+                                for k, v in eval_ctx.items()
+                                if k not in ("test", "invocation_id")
+                            }
+                            why = case_missing_input_reason(
+                                ev_name, cfg_dict, judge_ctx
+                            )
+                            if why is not None:
+                                _note_skip(f"{test.id} ({ev_name}): {why}")
+                                continue
+                            score, judge_usage = await run_judge_with_usage(
+                                eval_instance,
+                                last_prompt,
+                                last_response,
+                                invocation_id=invocation_id,
+                                **judge_ctx,
+                            )
+                            judge_usage_records.extend(judge_usage)
+                        else:
+                            with UsageCollector(eval_instance) as collector:
+                                score = eval_instance.run(last_response)
+                            judge_usage_records.extend(
+                                collector.to_usage_records(invocation_id=invocation_id)
+                            )
+                        if score is None:
+                            continue
+                        paired.append((cfg_dict, score, None))
+
+                    plugin_scores = self.pm.hook.run_eval(
+                        response=last_response,
+                        context=eval_ctx,
+                    )
+
+                cfg_by_name = {
+                    c.get("name"): c for c in plugin_cfgs if c.get("name")
+                }
+                for idx, score in enumerate(plugin_scores):
+                    meta_id = (score.metadata or {}).get("evaluator_id")
+                    if meta_id and meta_id in cfg_by_name:
+                        cfg = cfg_by_name[meta_id]
+                    elif idx < len(plugin_cfgs):
+                        cfg = plugin_cfgs[idx]
+                    else:
+                        cfg = {}
+                    paired.append((cfg, score, None))
+
+                if not paired:
+                    _note_skip(f"{test.id}: no evaluator applied to this case")
+
+                t1 = datetime.now(timezone.utc)
+                duration_ms = int((t1 - t0).total_seconds() * 1000)
+
+                test_results: list[Result] = []
+                ev_results: list[EvaluatorResult] = []
+                passed_all = True
+                applicable_count = 0
+                category, added = case_labels(test.metadata)
+
+                for ev_config, score, turn_idx in paired:
+                    ev_name = ev_config.get("name", "unknown")
+                    mode_val = ev_config.get("mode", "binary")
+                    min_score = ev_config.get("min_score", self.min_score)
+
+                    r = Result(
+                        test_id=test.id,
+                        evaluator=ev_name,
+                        score=score,
+                        mode=mode_val,
+                        min_score=min_score,
+                        duration_ms=duration_ms,
+                        attempt_index=attempt_index,
+                        turn_index=turn_idx,
+                    )
+                    self.pm.hook.after_eval(test_id=test.id, score=score, context=run_ctx)
+                    test_results.append(r)
+
+                    if (score.metadata or {}).get("applicable") is not False:
+                        applicable_count += 1
+                        if not r.passed:
+                            passed_all = False
+
+                    ev_results.append(EvaluatorResult(
+                        evaluator_result_id=str(uuid.uuid4()),
+                        invocation_id=invocation_id,
+                        evaluator=ev_name,
+                        mode=mode_val,
+                        min_score=min_score,
+                        score_value=score.value,
+                        passed=r.passed,
+                        reason=score.reason,
+                        duration_ms=duration_ms,
+                        turn_index=turn_idx,
+                    ))
+
+                if paired and applicable_count == 0:
+                    _note_skip(f"{test.id}: all evaluators N/A")
+
+                case_scored = applicable_count > 0
+                attempt_outcome = CaseOutcome(
+                    test_id=test.id,
+                    category=category,
+                    added=added,
+                    scored=case_scored,
+                    passed=case_scored and passed_all,
                 )
-                case_rec = build_record(
-                    dataset=dataset.name,
-                    target_id=dataset.result_target_id,
-                    case=t.id,
-                    case_hash_hex=case_hash(t),
-                    results=agg_results,
-                    run_id=run_id,
-                    at=started_at.isoformat(),
-                    provider=first_chat.provider if first_chat else None,
-                    model=first_chat.model if first_chat else None,
-                    passed_override=outcome.passed,
+
+                if self.storage is not None:
+                    req_json = json.dumps(
+                        {"turns": [t.model_dump() for t in test.turns]},
+                        ensure_ascii=False,
+                    )
+                    req_artifact = Artifact(
+                        artifact_id=req_artifact_id,
+                        kind="request",
+                        content_type="application/json",
+                        storage_backend="inline",
+                        json_content=req_json,
+                        size_bytes=len(req_json.encode("utf-8")),
+                        created_at=t0,
+                    )
+                    resp_artifact = Artifact(
+                        artifact_id=resp_artifact_id,
+                        kind="response",
+                        content_type="text/plain",
+                        storage_backend="inline",
+                        text_content=last_response,
+                        size_bytes=len(last_response.encode("utf-8")),
+                        created_at=t1,
+                    )
+                    transcript_json = json.dumps(history, ensure_ascii=False)
+                    transcript_artifact = Artifact(
+                        artifact_id=transcript_artifact_id,
+                        kind="transcript",
+                        content_type="application/json",
+                        storage_backend="inline",
+                        json_content=transcript_json,
+                        size_bytes=len(transcript_json.encode("utf-8")),
+                        created_at=t1,
+                    )
+                    invocation = Invocation(
+                        invocation_id=invocation_id,
+                        run_id=run_id,
+                        source="offline_run",
+                        dataset=dataset.name,
+                        test_id=test.id,
+                        target=dataset.target,
+                        started_at=t0,
+                        duration_ms=duration_ms,
+                        status=(
+                            "upstream_error" if target_error
+                            else "pass" if passed_all else "fail"
+                        ),
+                        request_artifact_id=req_artifact_id,
+                        response_artifact_id=resp_artifact_id,
+                        transcript_artifact_id=transcript_artifact_id,
+                        provider=last_chat.provider if last_chat else None,
+                        model=last_chat.model if last_chat else None,
+                        attempt_index=attempt_index,
+                    )
+                    artifacts = [req_artifact, resp_artifact, transcript_artifact]
+                    if retrieval_context:
+                        retrieval_id = str(uuid.uuid4())
+                        artifacts.append(Artifact(
+                            artifact_id=retrieval_id,
+                            kind="retrieval",
+                            content_type="text/plain",
+                            storage_backend="inline",
+                            text_content=retrieval_context,
+                            size_bytes=len(retrieval_context.encode("utf-8")),
+                            created_at=t1,
+                        ))
+                        invocation.retrieval_artifact_id = retrieval_id
+                    meta: dict[str, Any] = {}
+                    if category is not None:
+                        meta["category"] = category
+                    if added is not None:
+                        meta["added"] = added
+                    if target_error:
+                        meta["error"] = target_error
+                    if last_chat is not None:
+                        meta["finish_reason"] = last_chat.finish_reason
+                        meta["latency_ms"] = last_chat.latency_ms
+                        if last_chat.reasoning:
+                            reasoning_id = str(uuid.uuid4())
+                            artifacts.append(Artifact(
+                                artifact_id=reasoning_id,
+                                kind="reasoning",
+                                content_type="text/plain",
+                                storage_backend="inline",
+                                text_content=last_chat.reasoning,
+                                size_bytes=len(last_chat.reasoning.encode("utf-8")),
+                                created_at=t1,
+                            ))
+                            meta["reasoning_artifact_id"] = reasoning_id
+                    if meta:
+                        invocation.metadata_json = json.dumps(meta)
+                    self.storage.save_invocation(invocation, ev_results, artifacts)
+                    for agent_usage_row in agent_usage_records:
+                        self.storage.save_usage_record(agent_usage_row)
+                    for judge_usage_row in judge_usage_records:
+                        self.storage.save_usage_record(judge_usage_row)
+                    tool_events = invocation_sink.drain()
+                    if tool_events:
+                        self.storage.save_tool_calls(invocation_id, tool_events)
+
+                if on_test_done is not None:
+                    on_test_done()
+                return _AttemptRecord(
+                    results=test_results,
+                    outcome=attempt_outcome,
+                    target_error=target_error,
+                    chat=last_chat,
                 )
-                if case_rec is not None:
-                    self.storage.put_case_results([case_rec])
+
+        scored_tests = dataset.scored_tests()
+        attempts_by_case: list[list[_AttemptRecord]] = []
+        if is_sequential:
+            for t in scored_tests:
+                case_recs: list[_AttemptRecord] = []
+                for attempt_index in range(repeat):
+                    rec = await run_one(t, attempt_index)
+                    case_recs.append(rec)
+                    results.extend(rec.results)
+                attempts_by_case.append(case_recs)
+        else:
+            flat = await asyncio.gather(*[
+                run_one(t, attempt_index)
+                for t in scored_tests
+                for attempt_index in range(repeat)
+            ])
+            attempts_by_case = [
+                list(flat[i * repeat : (i + 1) * repeat])
+                for i in range(len(scored_tests))
+            ]
+            for rec in flat:
+                results.extend(rec.results)
+
+        cases, mean_p1, mean_pk, mean_ppk = self._aggregate_repeat_outcomes(
+            [[a.outcome for a in case_recs] for case_recs in attempts_by_case],
+            k=k_val,
+        )
+
+        self._persist_case_results(
+            dataset, scored_tests, attempts_by_case, cases, run_id, started_at
+        )
 
         t_end = datetime.now(timezone.utc)
         passed = all(r.passed for r in results) if results else True
