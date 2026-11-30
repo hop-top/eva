@@ -153,6 +153,61 @@ selects every scored case. A run that does execute prints the run as usual.
 with `--contract`/`--input` they exit `2`. `--category` and `--limit` without
 `--missing` exit `2`.
 
+### Preflight gate
+
+A dataset with a `preflight:` block ([dataset-reference.md](dataset-reference.md#preflight-gate))
+runs a small group first (flagged cases, else the first cases of each
+category) and stops early when the pass ratio is too low or targets keep
+erroring. `--no-preflight` runs everything and ignores the block (dataset
+mode only; `--contract` exits `2`).
+
+`--dry-run` also lists the preflight set, per category:
+
+```text
+Preflight set (runs first):
+  math: m1, m2
+```
+
+and with `--format json` adds `"preflight": {"math": ["m1", "m2"]}`.
+
+A stopped run is never a complete score. Text output ends with:
+
+```text
+RUN STOPPED EARLY (preflight_ratio): preflight pass ratio below the minimum.
+Not a complete score: 4 cases ran, 16 not run (no result stored; `eva run --missing` runs them).
+  not run: math: 10
+  not run: code: 6
+Preflight (category: passed/total):
+  math: 1/2
+  code: 0/2
+  pass ratio 0.25 (minimum 0.50)
+```
+
+A category dropped by `on_category_zero: skip` prints `Categories skipped
+after preflight: code; N cases not run (...)` the same way. Per-category
+figures then read `By category (cases that ran only):`.
+
+`--format json` adds fields to the run object (additive; present only when the
+dataset has a `preflight:` block and `--no-preflight` was not given):
+
+| Field | Meaning |
+|-------|---------|
+| `stopped_early` | `true` when the run was stopped |
+| `stop_reason` | `preflight_ratio`, `preflight_category` or `target_errors`; else `null` |
+| `skipped_categories` | categories dropped by `on_category_zero: skip` |
+| `not_run` | cases with no result because of the stop or a skip |
+| `not_run_by_category` | `not_run` per category (`uncategorised` for none) |
+| `preflight` | `cases` (ids), `per_category` (`passed`/`total`), `pass_ratio`, `min_pass_ratio`, `on_category_zero`, `failed_categories` |
+
+`passed` and `categories` keep their meaning and cover only the cases that ran.
+The run is stored with these fields; `eva runs list --format json` adds
+`stopped_early`, `stop_reason` and `not_run` to a gated run's row, and
+`eva runs show` prints a `Stopped early` line.
+
+Exit code `4` means the run was stopped early (any reason). A run that
+completes keeps `0` (all passed) or `1` (failing cases), also when categories
+were skipped.
+
 ### Per-category figures
 
 Cases carry `metadata.category`; `eva run` prints passed/total per category
@@ -207,6 +262,9 @@ eva run --contract contracts/my.yaml --input artifacts/response.txt \
   (`EVA_JUDGE_MODEL` or `judge.model`); no target call is made.
 - `3`: Dataset mode only: the dataset is append-only and its integrity check
   failed (see [`eva dataset`](#eva-dataset)); nothing ran.
+- `4`: Dataset mode only: a preflight gate or the target-error breaker stopped
+  the run early; results so far are stored, the rest have none (see
+  [Preflight gate](#preflight-gate)).
 
 Judge evaluators run when a judge is configured and a prompt is given; see
 [llm-evaluators.md](llm-evaluators.md#judge-evaluators-in-contract-mode). Otherwise
