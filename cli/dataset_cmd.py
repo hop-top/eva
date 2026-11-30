@@ -124,7 +124,7 @@ def add_cmd(
 @dataset_app.command("import")
 def import_cmd(
     source: str = typer.Argument(..., help="Public source: babilong, mmlupro, summedits, "
-                                 "humanevalplus, mbppplus, naturalplan."),
+                                 "humanevalplus, mbppplus, naturalplan, bfcl."),
     into: Path = typer.Option(..., "--into", help="Append-only directory dataset to grow."),
     n: int = typer.Option(20, "--n", help="Cases wanted; a larger N only appends."),
     seed: str = typer.Option("0", "--seed", help="Sampling seed; same seed, same order."),

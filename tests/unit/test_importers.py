@@ -24,7 +24,7 @@ TODAY = "2026-11-27"
 REV = "a" * 40
 NAMES = ["babilong", "mmlupro", "summedits", "humanevalplus", "mbppplus", "naturalplan"]
 CARD = {"mmlupro": "mit", "summedits": "cc-by-4.0", "humanevalplus": "apache-2.0",
-        "mbppplus": "apache-2.0"}
+        "mbppplus": "apache-2.0", "ifeval": "apache-2.0"}
 
 
 class FakeFetcher:
@@ -51,6 +51,11 @@ class FakeFetcher:
     def raw_json(self, repo, rev, path):
         assert rev == REV
         return copy.deepcopy(self.data)
+
+    def raw_jsonl(self, repo, rev, path):
+        assert rev == REV
+        self.calls += 1
+        return copy.deepcopy(self.data[path])
 
 
 def make_dataset(tmp_path, append_only=True):
