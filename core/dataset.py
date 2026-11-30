@@ -10,6 +10,7 @@ import yaml
 from core.chat_targets import CHAT_PROVIDERS, ChatTarget
 from core.models import ConversationTestCase
 from core.preflight import PreflightConfig
+from core.tool_replies import ToolReplies, tool_names
 
 
 class EvaTestCase(BaseModel):
@@ -29,6 +30,9 @@ class EvaTestCase(BaseModel):
     # ``{"type": "function", "function": {"name": ...}}`` mapping).
     tools: list[dict] | None = None
     tool_choice: str | dict | None = None
+    # Scripted tool replies: the chat target feeds them back to the model and
+    # keeps going until it stops calling tools (core/tool_replies.py).
+    tool_replies: ToolReplies | None = None
     # stdin/stdout mode for ``code_tests``: a list of
     # ``{"stdin": str, "expected_stdout": str}``; the program runs once per pair.
     stdio: list[dict] | None = None
@@ -43,6 +47,14 @@ class EvaTestCase(BaseModel):
             raise ValueError("tool_choice requires tools")
         return self
 
+    @model_validator(mode="after")
+    def _tool_replies_need_tools(self) -> "EvaTestCase":
+        if self.tool_replies is not None:
+            if not self.tools:
+                raise ValueError("tool_replies requires tools")
+            self.tool_replies.check_tools(tool_names(self.tools))
+        return self
+
 
 # Fields that define what a case asks and how it is scored. ``metadata`` is
 # deliberately not part of the case hash (provenance may be corrected
@@ -50,7 +62,7 @@ class EvaTestCase(BaseModel):
 CASE_HASH_FIELDS = (
     "id", "input", "expected_output", "retrieval_context",
     "planned_steps", "expected_tools", "expected_args",
-    "tests", "supersedes", "tools", "tool_choice", "stdio",
+    "tests", "supersedes", "tools", "tool_choice", "tool_replies", "stdio",
 )
 
 CONVERSATION_HASH_FIELDS = (
@@ -143,6 +155,17 @@ class _BaseDataset(BaseModel):
                     "evaluator name 'target' is reserved (it marks upstream "
                     "errors); rename the evaluator"
                 )
+        return self
+
+    @model_validator(mode="after")
+    def _tool_replies_need_chat_target(self):
+        if self.chat is None:
+            for t in self.tests:
+                if getattr(t, "tool_replies", None) is not None:
+                    raise ValueError(
+                        f"case {t.id!r}: tool_replies needs a chat target "
+                        "(target: {provider, model, ...}), not a URL target"
+                    )
         return self
 
     @model_validator(mode="before")

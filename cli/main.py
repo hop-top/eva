@@ -514,13 +514,15 @@ def _build_call_agent(ds: Any, timeout_s: float | None = None):
             tools: Any = None,
             tool_choice: Any = None,
             messages: list[dict[str, str]] | None = None,
+            tool_replies: Any = None,
         ) -> Any:
             if messages is not None:
                 return await chat_provider.complete_messages(
                     messages, tools=tools, tool_choice=tool_choice
                 )
             return await chat_provider.complete(
-                input, tools=tools, tool_choice=tool_choice
+                input, tools=tools, tool_choice=tool_choice,
+                tool_replies=tool_replies,
             )
 
         return call_agent

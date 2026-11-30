@@ -14,8 +14,12 @@ Reply = Callable[[str], dict]
 
 
 class FakeChatServer:
-    def __init__(self, reply: Reply):
-        self.reply = reply
+    def __init__(self, reply: Reply | None = None, script: list[dict] | None = None):
+        # script: reply dicts served in request order (the last one repeats);
+        # inspect ``requests`` for what the server received at each step.
+        self.script = script
+        self.reply = reply or (lambda _p: {"content": ""})
+        self._ids = iter(range(10_000))
         self.requests: list[dict] = []  # {path, headers, body}
         outer = self
 
@@ -27,7 +31,11 @@ class FakeChatServer:
                     {"path": self.path, "headers": dict(self.headers), "body": body}
                 )
                 prompt = body["messages"][-1]["content"]
-                r = outer.reply(prompt)
+                if outer.script is not None:
+                    n = len(outer.requests) - 1
+                    r = outer.script[min(n, len(outer.script) - 1)]
+                else:
+                    r = outer.reply(prompt)
                 status = r.get("status", 200)
                 if status != 200:
                     payload = {"error": {"message": r.get("error", "boom")}}
@@ -39,7 +47,7 @@ class FakeChatServer:
                     if "tool_calls" in r:
                         msg["tool_calls"] = [
                             {
-                                "id": f"call_{i}",
+                                "id": f"call_{next(outer._ids)}",
                                 "type": "function",
                                 "function": {
                                     "name": c["name"],
@@ -62,10 +70,11 @@ class FakeChatServer:
                     blocks = []
                     if "thinking" in r:
                         blocks.append({"type": "thinking", "thinking": r["thinking"]})
-                    blocks.append({"type": "text", "text": r.get("content", "")})
-                    for i, c in enumerate(r.get("tool_calls", [])):
+                    if r.get("content") or not r.get("tool_calls"):
+                        blocks.append({"type": "text", "text": r.get("content", "")})
+                    for c in r.get("tool_calls", []):
                         blocks.append({
-                            "type": "tool_use", "id": f"tu_{i}",
+                            "type": "tool_use", "id": f"tu_{next(outer._ids)}",
                             "name": c["name"], "input": c["arguments"],
                         })
                     payload = {

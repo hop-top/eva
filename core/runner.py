@@ -415,9 +415,14 @@ class Runner:
                 target_error: str | None = None
                 try:
                     if test.tools:
+                        extra = (
+                            {"tool_replies": test.tool_replies}
+                            if test.tool_replies is not None else {}
+                        )
                         raw_response = await self.call_agent(
                             test.input, dataset.target,
                             tools=test.tools, tool_choice=test.tool_choice,
+                            **extra,
                         )
                     else:
                         raw_response = await self.call_agent(
@@ -443,6 +448,15 @@ class Runner:
                             step_index=idx,
                             raw_args=call.raw_args,
                         )
+                    # Stepwise run: same log, plus the scripted reply each
+                    # call received and the model turn that made it.
+                    for st in chat.tool_steps:
+                        evt = invocation_sink.events[st.step_index]
+                        evt.turn_index = st.turn_index
+                        if st.is_error:
+                            evt.error = st.reply
+                        else:
+                            evt.result = st.reply
                 eval_ctx = {
                     "test": test.model_dump(),
                     **run_ctx,
@@ -450,6 +464,7 @@ class Runner:
                     "tool_events": run_ctx.get(
                         "tool_events", list(invocation_sink.events)
                     ),
+                    "stop_reason": chat.stop_reason if chat is not None else None,
                 }
 
                 # (config, score) pairs — pairing is by construction for
@@ -646,6 +661,8 @@ class Runner:
                     if chat is not None:
                         meta["finish_reason"] = chat.finish_reason
                         meta["latency_ms"] = chat.latency_ms
+                        if chat.stop_reason is not None:
+                            meta["stop_reason"] = chat.stop_reason
                         if chat.reasoning:
                             reasoning_id = str(uuid.uuid4())
                             artifacts.append(Artifact(

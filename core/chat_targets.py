@@ -80,6 +80,19 @@ class ChatToolCall:
     name: str
     args: dict[str, Any] = field(default_factory=dict)
     raw_args: str | None = None
+    # Provider call id, needed to send a tool result back (stepwise runs).
+    id: str | None = None
+
+
+@dataclass
+class ToolStep:
+    """One tool call of a stepwise run with the scripted reply it received."""
+
+    call: ChatToolCall
+    turn_index: int  # 0-based model turn that made the call
+    step_index: int  # 0-based position of the call in the whole log
+    reply: str  # reply text sent back to the model
+    is_error: bool = False
 
 
 def parse_tool_arguments(raw: Any) -> tuple[dict[str, Any], str | None]:
@@ -110,6 +123,10 @@ class ChatResult:
     finish_reason: str | None = None
     tool_calls: list[ChatToolCall] = field(default_factory=list)
     retrieval_context: str | None = None
+    # Stepwise runs (tool_replies): every call with its scripted reply, and
+    # why the loop ended ("no_tool_call" | "max_steps"). Empty / None otherwise.
+    tool_steps: list[ToolStep] = field(default_factory=list)
+    stop_reason: str | None = None
 
 
 _THINK_RE = re.compile(r"<think(?:ing)?>(.*?)</think(?:ing)?>", re.DOTALL | re.IGNORECASE)
@@ -211,7 +228,14 @@ class ChatProvider:
         client: httpx.AsyncClient | None = None,
         tools: list[dict] | None = None,
         tool_choice: str | dict | None = None,
+        tool_replies: Any = None,
     ) -> ChatResult:
+        if tool_replies is not None:
+            from core.stepwise import run_stepwise
+
+            return await run_stepwise(
+                self, prompt, tools, tool_choice, tool_replies, client=client
+            )
         if tools or tool_choice is not None:
             url, headers, payload = self.build_request(
                 prompt, tools=tools, tool_choice=tool_choice
@@ -303,7 +327,8 @@ class OpenAIProvider(ChatProvider):
             fn = tc.get("function") or {}
             args, raw = parse_tool_arguments(fn.get("arguments"))
             calls.append(ChatToolCall(
-                name=fn.get("name") or "", args=args, raw_args=raw
+                name=fn.get("name") or "", args=args, raw_args=raw,
+                id=tc.get("id"),
             ))
         usage_in = body.get("usage") or {}
         usage = {
@@ -319,6 +344,14 @@ class OpenAIProvider(ChatProvider):
             finish_reason=choice.get("finish_reason"),
             tool_calls=calls,
         )
+
+
+def _join_content(a: Any, b: Any) -> Any:
+    """Merge two same-role message contents: strings join, block lists concat."""
+    if isinstance(a, str) and isinstance(b, str):
+        return f"{a}\n\n{b}"
+    blocks = lambda c: [{"type": "text", "text": c}] if isinstance(c, str) else list(c)  # noqa: E731
+    return blocks(a) + blocks(b)
 
 
 class AnthropicProvider(ChatProvider):
@@ -402,12 +435,12 @@ class AnthropicProvider(ChatProvider):
                 non_system.append({"role": m["role"], "content": m["content"]})
         if not non_system:
             raise ValueError("messages must contain at least one non-system message")
-        normalized: list[dict[str, str]] = []
+        normalized: list[dict[str, Any]] = []
         for m in non_system:
             if normalized and normalized[-1]["role"] == m["role"]:
                 normalized[-1] = {
                     "role": m["role"],
-                    "content": f"{normalized[-1]['content']}\n\n{m['content']}",
+                    "content": _join_content(normalized[-1]["content"], m["content"]),
                 }
             else:
                 normalized.append(m)
@@ -450,6 +483,7 @@ class AnthropicProvider(ChatProvider):
                 calls.append(ChatToolCall(
                     name=block.get("name") or "",
                     args=args if isinstance(args, dict) else {},
+                    id=block.get("id"),
                 ))
         answer, inline = split_reasoning("".join(texts))
         if inline:
