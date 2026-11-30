@@ -23,6 +23,9 @@ eva dataset import mmlupro --into pool --n 50 --seed 7     # no-op
 | `humanevalplus` | `evalplus/humanevalplus`, `test` | Apache-2.0 | `coding` | `code_tests` (`timeout: 30`) |
 | `mbppplus` | `evalplus/mbppplus`, `test` | Apache-2.0 | `coding` | `code_tests` (`timeout: 30`) |
 | `naturalplan` | `google-deepmind/natural-plan`, `data/calendar_scheduling.json` | CC-BY-4.0 | `executive-assistant` | `final_answer` |
+| `bfcl` | `ShishirPatil/gorilla`, `berkeley-function-call-leaderboard/bfcl_eval/data` (BFCL V4, single turn) | Apache-2.0 | `tool-calling` | `tool_call_match` |
+| `ifeval` | `google/IFEval`, `train` | Apache-2.0 | `instruction-following` | `ifeval_check` |
+| `ifbench` | `allenai/IFBench_test`, `train` | none: **refused** | - | - |
 | `zebralogic` | `WildEval/ZebraLogic`, `mc_mode` | none: **refused** | - | - |
 
 Where each licence was read (2026-11-27):
@@ -36,6 +39,15 @@ Where each licence was read (2026-11-27):
   (BSD).
 - Natural Plan: the repository README states software is Apache-2.0 and all
   other materials, which include the data, CC-BY.
+- BFCL: the `ShishirPatil/gorilla` repository's `LICENSE` file is Apache-2.0
+  (the data is read from the repository, not the Hugging Face copy, which is V3).
+- IFEval: the `license` field of the Hugging Face dataset card (`apache-2.0`),
+  re-read on every run.
+- IFBench_test: the dataset card has no `license` field, only a "License"
+  paragraph in its README body naming ODC-BY-1.0 with a note on third-party
+  model output. The importer refuses it (exit `2`) until a licence is confirmed
+  upstream; the sampling, admission and case layout are in place, so enabling it
+  is a one-line registry change.
 - ZebraLogic: the dataset card states no licence and the repository has no
   licence file, so it cannot be imported. `eva dataset import zebralogic`
   exits `2`. It becomes importable once an upstream licence is confirmed.
@@ -53,6 +65,8 @@ recorded so that such a set never lands in a dataset that is redistributed.
 | `humanevalplus` | the function prompt, "reply with one python block" | `tests`: the EvalPlus test plus `check(entry_point)` | - |
 | `mbppplus` | the task text, required function name and the first assertion, same reply instruction | `tests`: the EvalPlus test | - |
 | `naturalplan` | the 0-shot prompt plus a `Final answer: <Day>, <HH:MM> - <HH:MM>` instruction | `expected_output`: the slot of the golden plan | `people`, `days` |
+| `bfcl` | the user message, verbatim; `tools`: the offered functions in OpenAI format | `metadata.expected_calls` (accepted values per argument; none for the no-call groups) | `group`, `call_match` (`single`, `parallel` or `none`) |
+| `ifeval`, `ifbench` | the prompt, verbatim | `metadata.instruction_id_list`, `metadata.kwargs` | - |
 
 Always set: `category` (a per-category score key), `source`, `licence`,
 `added` (the import date) and `origin: import`.
@@ -88,6 +102,78 @@ and its case hash whatever seed or size selected it.
   set `timeout: 30` on `code_tests`.
 - `naturalplan`: cases are spread evenly over the number of attendees
   (2 to 7); an entry whose golden plan has no time slot is skipped.
+- `bfcl`, `ifeval`: see the sections below.
+
+### Tool calling: `bfcl`
+
+Six BFCL V4 groups, visited in turn so `--n 60` gives 10 of each:
+`simple_python`, `multiple`, `parallel_multiple`, `live_multiple` (expected
+calls from `possible_answer/BFCL_v4_<group>.json`) and `irrelevance`,
+`live_irrelevance` (no call is the right behaviour). Each case sets
+`metadata.call_match` (`single` for one expected call, `parallel` for several,
+`none` for the two irrelevance groups), which overrides the evaluator's
+`match` per case, so one dataset and one evaluator entry grade all three:
+
+```yaml
+evaluators:
+  - {name: tool_call_match}
+```
+
+The `possible_answer` files are already in the `metadata.expected_calls`
+format of [`tool_call_match`](evaluators-reference.md#tool_call_match): per
+call, argument to accepted values, with `""` among them for an optional
+argument. Target a chat endpoint that accepts `tools`; the cases carry them.
+
+- **Schemas.** Upstream schemas are not valid JSON Schema (`dict`, `float`,
+  `tuple`, `any`, language types). Types are converted with BFCL's own
+  `GORILLA_TO_OPENAPI` map (`bfcl_eval/constants/type_mappings.py`) the way its
+  `convert_to_tool` does for OpenAI-compatible models: `dict` becomes `object`,
+  `tuple` `array`, `any` and unknown or missing types `string`, and a `float`
+  becomes `number` with `format: float` and a note appended to its description.
+- **Names.** `.` in a function name becomes `_` (tool names must match
+  `^[a-zA-Z0-9_-]{1,64}$`), in `tools` and `expected_calls` alike. A row whose
+  names collide or stay invalid after that is skipped.
+- **Skipped rows.** Anything but one turn holding one user message: eva cases
+  carry a single `input` string, so rows with a system message, several
+  messages or several turns are left out (87 of the 2,977 upstream rows, all in
+  `live_multiple` and `live_irrelevance`); so are 4 rows offering no function.
+- **Verification.** A case is admitted only when its own ground truth passes
+  `tool_call_match`: a call built from the first accepted value of each
+  argument (optional ones omitted) must score `1.0` under the case's
+  `call_match`, an empty log must pass a `none` case, and every expected
+  function and argument must exist in the converted `tools`. This also drops
+  the 20 rows (about 1% of those with expected calls) whose ground truth is an object or a list of objects:
+  BFCL lists alternatives per key inside those, and `tool_call_match` compares
+  an object argument literally, so no answer could pass.
+- **String comparison differs from BFCL's checker.** BFCL lower-cases strings
+  and strips some punctuation before comparing; `tool_call_match` compares
+  exactly. To get closer, set `case_sensitive: false` and
+  `normalize_whitespace: true` on the evaluator. Scores are therefore not
+  comparable with the published leaderboard numbers.
+- Ids: `bfcl-<upstream id>` with `_` and other separators as `-`, for example
+  `bfcl-simple-python-0`, `bfcl-live-multiple-0-0-0`. `metadata.source` reads
+  `ShishirPatil/gorilla:<group>#<upstream id>@<commit>`.
+
+### Instruction following: `ifeval`, `ifbench`
+
+Rows are `google/IFEval` (541) and `allenai/IFBench_test` (300). A case keeps
+the prompt as `input` and the row's `instruction_id_list` and `kwargs` in
+`metadata`; the upstream rows carry every possible `kwargs` key with `null`
+for the unused ones, the case keeps the keys that are set, and a number the
+Hub stored as `3.0` is `3`. Ids: `ifeval-<key>`, `ifbench-<key>`.
+
+```yaml
+evaluators:
+  - {name: ifeval_check, pass_on: strict}
+```
+
+A case is admitted only when every instruction id is in the vendored
+registry and its verifier accepts the kwargs, built the way
+[`ifeval_check`](evaluators-reference.md#ifeval_check) builds it. That check
+and the grading both need the `ifeval` extra
+(`pip install "hop-top-eva[ifeval]"`); without it the import stops with that
+hint. Importing needs no nltk data; running `ifeval_check` does
+(`eva data fetch`, once).
 
 The coding importers **execute the upstream reference solutions** on this
 machine to verify them. `code_tests` isolation is hygiene, not a sandbox: see
@@ -123,7 +209,7 @@ eva dataset import SOURCE --into DIR [--n N] [--seed S] [--file NAME.jsonl]
 
 | Option | Meaning |
 |---|---|
-| `SOURCE` | `babilong`, `mmlupro`, `summedits`, `humanevalplus`, `mbppplus`, `naturalplan` |
+| `SOURCE` | `babilong`, `mmlupro`, `summedits`, `humanevalplus`, `mbppplus`, `naturalplan`, `bfcl`, `ifeval` (`ifbench` and `zebralogic` are refused) |
 | `--into DIR` | Existing directory dataset with `append_only: true` (manifest `dataset.yaml`) |
 | `--n N` | Cases wanted (default 20). Fewer are written when the source has fewer admissible rows |
 | `--seed S` | Sampling seed, any text (default `0`) |
@@ -149,8 +235,9 @@ skipped, problems` (each problem `{code, id, message}` as for
 ### Fetching
 
 Standard library only. Rows come one at a time from the Hugging Face dataset
-viewer rows API, the repository head from the Hub API (Natural Plan: the git
-smart-HTTP ref advertisement, then one raw file at that commit). Requests are
+viewer rows API, the repository head from the Hub API (Natural Plan and BFCL:
+the git smart-HTTP ref advertisement, then the raw files at that commit; BFCL
+reads ten files per run). Requests are
 spaced by at least 0.5 s, identify themselves as `eva-dataset-importer`, and
 429/5xx/connection errors are retried with backoff (up to five tries; a
 `Retry-After` header is honoured). Cases are written only after every fetch
@@ -162,6 +249,8 @@ and check has succeeded.
 evaluators:
   - {name: final_answer}          # answer cases: reads the last "Final answer:" line
   - {name: code_tests, timeout: 30}   # coding cases: runs the model's code block + tests
+  - {name: tool_call_match}           # bfcl cases: compares logged tool calls (needs a chat target)
+  - {name: ifeval_check}              # ifeval cases: instruction verifiers (needs the ifeval extra)
 ```
 
 An evaluator that needs a case field is skipped for cases without it, so one
