@@ -27,6 +27,7 @@ from typing import Any
 from core.chat_targets import split_reasoning
 from core.evaluators._field import extract_text_field
 from core.evaluators.errors import EvaluatorConfigError
+from core.evaluators.threshold_rule import threshold_pass_rule
 from core.models import Score
 
 _NAME = "key_facts"
@@ -185,20 +186,6 @@ def key_facts_pass_rule(
     ``min_score`` wins and implies ``threshold`` mode. A setting that
     contradicts an explicit ``threshold`` raises ``KeyFactsConfigError``.
     """
-    threshold_set = "threshold" in config
-    threshold = config.get("threshold", 1.0)
-    if isinstance(threshold, bool) or not isinstance(threshold, (int, float)):
-        return None  # the evaluator factory reports the bad threshold
-    if min_score is not None and threshold_set and abs(min_score - threshold) > 1e-9:
-        raise KeyFactsConfigError(
-            f"{_NAME}: threshold {threshold:g} conflicts with min_score "
-            f"{min_score:g}; set one of them"
-        )
-    if mode == "binary" and threshold_set and threshold != 1.0:
-        raise KeyFactsConfigError(
-            f"{_NAME}: threshold {threshold:g} conflicts with mode: binary "
-            "(needs every fact); use mode: threshold or drop mode"
-        )
-    if mode in ("binary", "warn"):
-        return None
-    return "threshold", float(threshold if min_score is None else min_score)
+    return threshold_pass_rule(
+        _NAME, "fact", KeyFactsConfigError, config, mode, min_score
+    )

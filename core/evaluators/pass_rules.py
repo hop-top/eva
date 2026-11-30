@@ -12,12 +12,14 @@ from __future__ import annotations
 
 from typing import Callable
 
+from core.evaluators.call_rules import call_rules_pass_rule
 from core.evaluators.key_facts import key_facts_pass_rule
 
 PassRule = Callable[[dict, "str | None", "float | None"], "tuple[str, float] | None"]
 
 DEFAULT_PASS_RULES: dict[str, PassRule] = {
     "key_facts": key_facts_pass_rule,
+    "call_rules": call_rules_pass_rule,
 }
 
 

@@ -48,6 +48,7 @@ from core.evaluators.forbidden_phrases import ForbiddenPhrasesEvaluator
 from core.evaluators.geval import GEvalEvaluator
 from core.evaluators.ifeval_check import IfevalCheckEvaluator
 from core.evaluators.json_path import JsonPathEvaluator
+from core.evaluators.call_rules import make_call_rules
 from core.evaluators.key_facts import make_key_facts
 from core.evaluators.json_schema_valid import JsonSchemaEvaluator
 from core.evaluators.language import LanguageEvaluator
@@ -263,6 +264,8 @@ BUILTIN_EVALUATOR_FACTORIES: dict[str, EvaluatorFactory] = {
         kwargs=cv.opt_mappings(cfg, "kwargs"),
     ),
     "key_facts": make_key_facts,
+    # Rules over the tool-call log (required/forbidden/order/args/counts).
+    "call_rules": make_call_rules,
     "json_path": lambda cfg, _llm: JsonPathEvaluator(
         path=cv.string(cfg, "path"),
         comparator=cv.string(cfg, "comparator", "eq"),

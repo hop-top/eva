@@ -18,6 +18,7 @@ from core.evaluators.forbidden_phrases import ForbiddenPhrasesEvaluator
 from core.evaluators.geval import GEvalEvaluator
 from core.evaluators.ifeval_check import IfevalCheckEvaluator
 from core.evaluators.json_path import JsonPathEvaluator
+from core.evaluators.call_rules import CallRulesEvaluator
 from core.evaluators.key_facts import KeyFactsEvaluator
 from core.evaluators.json_schema_valid import JsonSchemaEvaluator
 from core.evaluators.language import LanguageEvaluator
@@ -139,6 +140,7 @@ EVALUATOR_REGISTRY = {
 
     # Tool-call log vs expected calls — programmatic
     "tool_call_match": ToolCallMatchEvaluator,
+    "call_rules": CallRulesEvaluator,
 
     # Prose-assertion dispatcher (agent E)
     "prose_assertion": ProseAssertionEvaluator,
@@ -200,6 +202,7 @@ __all__ = [
     "SentenceParagraphCountEvaluator",
     "ProseAssertionEvaluator",
     "ToolCallMatchEvaluator",
+    "CallRulesEvaluator",
     "EVALUATOR_REGISTRY",
     "JudgeParseError",
     "parse_score",
