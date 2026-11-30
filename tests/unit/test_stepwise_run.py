@@ -275,3 +275,12 @@ def test_anthropic_merges_same_role_block_lists_without_flattening():
     ])
     assert payload["messages"] == [{"role": "user", "content": [
         {"type": "text", "text": "q"}, *blocks]}]
+
+
+@pytest.mark.asyncio
+async def test_tool_choice_is_sent_on_the_first_turn_only():
+    t = [{"id": "c1", "input": "fix it", "tools": TOOLS, "tool_choice": "required",
+          "tool_replies": REPLIES}]
+    with FakeChatServer(script=FIX_FLOW) as srv:
+        await run(dataset(srv.url, tests=t))
+    assert [q["body"].get("tool_choice") for q in srv.requests] == ["required", None, None]
