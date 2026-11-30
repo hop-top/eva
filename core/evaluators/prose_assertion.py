@@ -28,7 +28,10 @@ Key concepts:
   `~/.local/state/eva/prose_assertion_cache/` if unset). Key is
   `sha256(assertion_text + "::" + ruleset_version)`.
 - **llm_judge fallback**: invoked only when no rule matches. Model is
-  pinned to `JUDGE_MODEL` + `JUDGE_TEMPERATURE` for reproducibility.
+  run on the adapter's model (`EVA_JUDGE_MODEL` / `judge.model`; `JUDGE_MODEL`
+  is only the reported fallback when the adapter carries no model name) and
+  request `JUDGE_TEMPERATURE`. Models that reject that temperature get it
+  omitted; the report records the temperature actually sent.
 
 Usage:
 
@@ -73,13 +76,15 @@ from core.models import Score
 #: derivation of (assertion_text, ruleset_version).
 RULESET_VERSION = 1
 
-#: Pinned judge model — kept stable across releases for verdict
-#: reproducibility. Change only with a corresponding RULESET_VERSION bump
-#: (since cached plans encode the model id).
+#: Fallback judge model name reported in metadata when the adapter exposes no
+#: `model`. Not used to select the judge: the real judge comes from
+#: `EVA_JUDGE_MODEL` / `eva.yaml` `judge.model` via the adapter.
 JUDGE_MODEL = "claude-haiku-4-5-20250101"
 
-#: Pinned judge temperature. 0.0 = deterministic sampling. Lock to 0.0 so
-#: the same prompt always yields the same first-line float.
+#: Requested judge temperature. 0.0 = deterministic sampling. Omitted for
+#: models that reject it (see `_complete_with_temperature_fallback`); the
+#: temperature actually sent is recorded as `judge_temperature` (None when
+#: omitted).
 JUDGE_TEMPERATURE = 0.0
 
 
@@ -411,6 +416,40 @@ def _resolve_judge_model(llm: Any) -> str:
     return model if isinstance(model, str) and model else JUDGE_MODEL
 
 
+def _is_temperature_rejection(exc: BaseException) -> bool:
+    """True when `exc` says the model refuses the `temperature` param.
+
+    litellm >= 1.1xx raises `UnsupportedParamsError` client-side ("Only
+    temperature=1 is supported"); older versions forward the request and the
+    provider answers 400. Both mention `temperature`.
+    """
+    return "temperature" in str(exc).lower() and (
+        type(exc).__name__ in {"UnsupportedParamsError", "BadRequestError"}
+    )
+
+
+async def _complete_with_temperature_fallback(
+    llm: Any, messages: list[dict[str, Any]]
+) -> tuple[Any, float | None]:
+    """Call `llm.complete` with JUDGE_TEMPERATURE; retry without it if rejected.
+
+    Returns (completion, temperature_actually_sent). The rejection is
+    remembered on the adapter so later calls skip the doomed first attempt.
+    """
+    if getattr(llm, "_eva_judge_omit_temperature", False) is not True:
+        try:
+            completion = await llm.complete(messages, temperature=JUDGE_TEMPERATURE)
+            return completion, JUDGE_TEMPERATURE
+        except Exception as exc:
+            if not _is_temperature_rejection(exc):
+                raise
+            try:
+                llm._eva_judge_omit_temperature = True
+            except Exception:
+                pass
+    return await llm.complete(messages), None
+
+
 class _LLMJudgePlanEvaluator:
     """Single-shot llm_judge over a free-form prose assertion.
 
@@ -433,9 +472,8 @@ class _LLMJudgePlanEvaluator:
             f"Response: {response}\n\n"
             f"{JSON_VERDICT_INSTRUCTION}"
         )
-        completion = await self.llm.complete(
-            [{"role": "user", "content": judge_prompt}],
-            temperature=JUDGE_TEMPERATURE,
+        completion, temperature = await _complete_with_temperature_fallback(
+            self.llm, [{"role": "user", "content": judge_prompt}]
         )
         score = parse_verdict(
             completion.content, evaluator_id="prose_assertion_llm_judge"
@@ -444,7 +482,7 @@ class _LLMJudgePlanEvaluator:
             **(score.metadata or {}),
             "evaluator_id": "prose_assertion_llm_judge",
             "judge_model": _resolve_judge_model(self.llm),
-            "judge_temperature": JUDGE_TEMPERATURE,
+            "judge_temperature": temperature,
         }
         return Score(value=score.value, reason=score.reason, metadata=metadata)
 
@@ -460,25 +498,21 @@ class _LLMJudgePlanEvaluator:
             "holds, 0.0 if it does not. On the next line, give a one-sentence "
             "reason."
         )
-        coro = self.llm.complete(
-            [{"role": "user", "content": judge_prompt}],
-            temperature=JUDGE_TEMPERATURE,
-        )
+        messages = [{"role": "user", "content": judge_prompt}]
         try:
-            completion = asyncio.run(coro)
+            completion, temperature = asyncio.run(
+                _complete_with_temperature_fallback(self.llm, messages)
+            )
         except RuntimeError:
             import concurrent.futures
             import contextvars
 
             with concurrent.futures.ThreadPoolExecutor(max_workers=1) as pool:
                 ctx = contextvars.copy_context()
-                completion = pool.submit(
+                completion, temperature = pool.submit(
                     ctx.run,
                     asyncio.run,
-                    self.llm.complete(
-                        [{"role": "user", "content": judge_prompt}],
-                        temperature=JUDGE_TEMPERATURE,
-                    ),
+                    _complete_with_temperature_fallback(self.llm, messages),
                 ).result()
 
         from core.evaluators.llm_judge import parse_score
@@ -490,7 +524,7 @@ class _LLMJudgePlanEvaluator:
             metadata={
                 "evaluator_id": "prose_assertion_llm_judge",
                 "judge_model": _resolve_judge_model(self.llm),
-                "judge_temperature": JUDGE_TEMPERATURE,
+                "judge_temperature": temperature,
             },
         )
 

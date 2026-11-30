@@ -6,6 +6,12 @@ Versioning: [PEP 440](https://peps.python.org/pep-0440/)
 
 ## [Unreleased]
 
+### Fixed
+- `prose_assertion` judge: omit `temperature` for models that reject it
+  (e.g. `claude-opus-5-5`); `judge_temperature` in report metadata records
+  the value actually sent. Docs now state the judge comes from
+  `EVA_JUDGE_MODEL` / `judge.model`.
+
 ## [0.1.0a1] - 2026-03-09
 
 ### Added — Phase 1: Core Foundation
