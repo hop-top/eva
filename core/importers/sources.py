@@ -13,7 +13,7 @@ import hashlib
 import re
 from collections.abc import Iterator
 
-from core.importers import bfcl
+from core.importers import bfcl, ifsets
 from core.importers.base import Ctx, Source, meta, rows as _rows, round_robin, slug
 
 __all__ = ["SOURCES", "Ctx", "Source", "meta", "round_robin", "slug"]
@@ -247,5 +247,5 @@ SOURCES: dict[str, Source] = {s.name: s for s in [
     Source("zebralogic", "WildEval/ZebraLogic", "hf", "reasoning", "final_answer", None, None,
            refusal="its dataset card states no licence; import it only after a licence "
                    "is confirmed upstream"),
-    bfcl.SOURCE,
+    bfcl.SOURCE, ifsets.IFEVAL, ifsets.IFBENCH,
 ]}
