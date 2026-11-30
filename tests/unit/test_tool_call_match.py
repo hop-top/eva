@@ -396,3 +396,71 @@ def test_run_without_case_scores_zero_with_reason():
     s = ToolCallMatchEvaluator().run("anything")
     assert s.value == 0.0
     assert "dataset" in s.reason and "tool-call log" in s.reason
+
+
+# --- per-case match override (metadata.call_match) ------------------------
+
+TWO = [{"get_weather": {"city": ["Paris"]}}, {"get_weather": {"city": ["Rome"]}}]
+
+
+def test_call_match_overrides_evaluator_match_for_the_case():
+    e = ToolCallMatchEvaluator()  # evaluator-level single
+    calls = log(("get_weather", {"city": "Rome"}), ("get_weather", {"city": "Paris"}))
+    s = run(e, metadata={"expected_calls": TWO, "call_match": "parallel"}, tool_events=calls)
+    assert s.value == 1.0, s.reason
+    # no override: single rejects two expected calls
+    s = run(e, metadata={"expected_calls": TWO}, tool_events=calls)
+    assert s.value == 0.0 and "exactly one" in s.reason
+
+
+def test_call_match_ordered_override_checks_order():
+    e = ToolCallMatchEvaluator(match="parallel")
+    swapped = log(("get_weather", {"city": "Rome"}), ("get_weather", {"city": "Paris"}))
+    s = run(e, metadata={"expected_calls": TWO, "call_match": "ordered"}, tool_events=swapped)
+    assert s.value == 0.0 and "call 1" in s.reason
+
+
+def test_call_match_overrides_evaluator_none():
+    e = ToolCallMatchEvaluator(match="none")
+    s = run(e, metadata={"expected_calls": WEATHER, "call_match": "single"},
+            tool_events=log(("get_weather", {"city": "Paris"})))
+    assert s.value == 1.0, s.reason
+
+
+def test_call_match_none_is_applicable_without_expected_calls():
+    e = ToolCallMatchEvaluator()
+    assert run(e, metadata={"call_match": "none"}, tool_events=[]).value == 1.0
+    s = run(e, metadata={"call_match": "none"}, tool_events=log(("x", {})))
+    assert s.value == 0.0 and "no tool call" in s.reason
+
+
+def test_call_match_none_rejects_listed_expected_calls():
+    s = run(ToolCallMatchEvaluator(), metadata={"expected_calls": WEATHER, "call_match": "none"},
+            tool_events=[])
+    assert s.value == 0.0 and "expected_calls" in s.reason
+
+
+def test_call_match_other_than_none_without_expected_calls_is_not_applicable():
+    e = ToolCallMatchEvaluator()
+    assert run(e, metadata={"call_match": "parallel"}, tool_events=[]) is None
+
+
+@pytest.mark.parametrize("bad", ["sometimes", "", 1, ["single"]])
+def test_unknown_call_match_scores_zero_with_reason(bad):
+    e = ToolCallMatchEvaluator()
+    s = run(e, metadata={"expected_calls": WEATHER, "call_match": bad},
+            tool_events=log(("get_weather", {"city": "Paris"})))
+    assert s.value == 0.0 and "call_match" in s.reason and "parallel" in s.reason
+    # a malformed override is reported even when the case lists no calls
+    s = run(e, metadata={"call_match": bad}, tool_events=[])
+    assert s.value == 0.0 and "call_match" in s.reason
+
+
+def test_cases_with_different_modes_share_one_evaluator():
+    e = ToolCallMatchEvaluator()
+    one = run(e, metadata={"expected_calls": WEATHER, "call_match": "single"},
+              tool_events=log(("get_weather", {"city": "Paris"})))
+    par = run(e, metadata={"expected_calls": TWO, "call_match": "parallel"},
+              tool_events=log(("get_weather", {"city": "Rome"}), ("get_weather", {"city": "Paris"})))
+    none = run(e, metadata={"call_match": "none"}, tool_events=[])
+    assert (one.value, par.value, none.value) == (1.0, 1.0, 1.0)

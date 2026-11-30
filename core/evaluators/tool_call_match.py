@@ -42,8 +42,9 @@ class ToolCallMatchEvaluator:
     """Parameters
 
     match:
-        ``single`` (default) exactly one call expected and logged;
-        ``parallel`` several calls, any order; ``ordered`` several calls in
+        Default mode (a case's ``metadata.call_match``, same values,
+        overrides it for that case): ``single`` (default) exactly one call
+        expected and logged; ``parallel`` several calls, any order; ``ordered`` several calls in
         order; ``none`` no call expected; ``first`` only the first logged
         call is checked, later calls are ignored.
     case_sensitive:
@@ -74,30 +75,36 @@ class ToolCallMatchEvaluator:
     async def evaluate(self, prompt: str, response: str, **context: Any) -> Score | None:
         """Score one case; ``None`` = not applicable (no expected calls)."""
         meta = context.get("metadata") or {}
+        override = meta.get("call_match")  # null = no override
+        match = self.match if override is None else override
         if "expected_calls" in meta:
             expected = meta["expected_calls"]
-        elif self.match == "none":
-            expected = []
+        elif match == "none" or (override is not None and match not in MODES):
+            expected = []  # a malformed override is scored, not silently skipped
         else:
             return None
-        return self.check(context.get("tool_events") or [], expected)
+        return self.check(context.get("tool_events") or [], expected, match=override)
 
     # -- scoring -----------------------------------------------------------
 
-    def check(self, events: list[ToolCallEvent], expected: Any) -> Score:
-        reason = self._mismatch(list(events), expected)
+    def check(self, events: list[ToolCallEvent], expected: Any, match: Any = None) -> Score:
+        """``match`` overrides the evaluator-level mode (the case's ``call_match``)."""
+        mode = self.match if match is None else match
+        reason = self._mismatch(list(events), expected, mode, overridden=match is not None)
         if reason is None:
             return Score(value=1.0)
         return Score(value=0.0, reason=f"{_NAME}: {reason}")
 
-    def _mismatch(self, events: list[ToolCallEvent], expected: Any) -> str | None:
-        if self.match not in MODES:
-            return f"unknown match {self.match!r}; use one of {', '.join(MODES)}"
+    def _mismatch(self, events: list[ToolCallEvent], expected: Any, match: Any,
+                  overridden: bool = False) -> str | None:
+        if match not in MODES:
+            field = "metadata.call_match" if overridden else "match"
+            return f"unknown {field} {match!r}; use one of {', '.join(MODES)}"
         specs, err = _parse_expected(expected)
         if err:
             return err
 
-        if self.match == "none":
+        if match == "none":
             if specs:
                 return "match: none expects no call, but expected_calls lists some"
             if events:
@@ -107,10 +114,10 @@ class ToolCallMatchEvaluator:
         if not specs:
             return "expected_calls is empty; use match: none when no call is expected"
 
-        if self.match in ("single", "first"):
+        if match in ("single", "first"):
             if len(specs) != 1:
                 return (
-                    f"match: {self.match} needs exactly one expected call, "
+                    f"match: {match} needs exactly one expected call, "
                     f"expected_calls has {len(specs)}"
                 )
             if not events:
@@ -118,11 +125,11 @@ class ToolCallMatchEvaluator:
             err = self._call_mismatch(events[0], specs[0])
             if err:
                 return f"call 1: {err}"
-            if self.match == "single" and len(events) > 1:
+            if match == "single" and len(events) > 1:
                 return f"extra call 2 ({events[1].tool_name}) after the expected call"
             return None
 
-        if self.match == "ordered":
+        if match == "ordered":
             for i, (call, spec) in enumerate(zip(events, specs)):
                 err = self._call_mismatch(call, spec)
                 if err:

@@ -630,7 +630,8 @@ the reason says the arguments were not valid JSON and shows the raw string.
 
 ### Applicability
 
-Dataset-case evaluator. Outside `match: none`, a case without
+Dataset-case evaluator. Outside `match: none` (evaluator-level, or
+`metadata.call_match: none` on the case), a case without
 `metadata.expected_calls` is not applicable: no result is recorded for it.
 In contract mode (`eva run --contract`) and in the gateway there is no case
 and no tool-call log, so the evaluator scores `0.0` with the reason
@@ -651,8 +652,21 @@ tests:
         - get_weather: {city: [Rome]}
 ```
 
-`match` applies to the whole dataset: put cases that need another mode in
-their own file. Sample: [`examples/tool-call-match.yaml`](examples/tool-call-match.yaml).
+`match` is the default for the dataset. A case overrides it with
+`metadata.call_match` (same five values), so single-call, parallel-call and
+no-call cases share one dataset and one evaluator entry:
+
+```yaml
+- id: no-weather-needed
+  input: Say hello.
+  tools: [...]
+  metadata:
+    call_match: none        # applicable without expected_calls
+```
+
+An unknown `call_match` scores `0.0` with a reason naming the allowed values.
+A case with neither `expected_calls` nor `call_match: none` stays not
+applicable unless the evaluator-level `match` is `none`. Sample: [`examples/tool-call-match.yaml`](examples/tool-call-match.yaml).
 
 ---
 
