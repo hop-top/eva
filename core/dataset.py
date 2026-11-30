@@ -9,6 +9,7 @@ import yaml
 
 from core.chat_targets import CHAT_PROVIDERS, ChatTarget
 from core.models import ConversationTestCase
+from core.preflight import PreflightConfig
 
 
 class EvaTestCase(BaseModel):
@@ -114,6 +115,8 @@ class _BaseDataset(BaseModel):
     append_only: bool = False
     # Explicit identity for stored per-case results (see result_target_id).
     target_id: str | None = None
+    # Opt-in preflight gate (see core/preflight.py); flat datasets only.
+    preflight: PreflightConfig | None = None
 
     def _filter_scored(self, tests: list) -> list:
         if not self.append_only:
@@ -179,6 +182,14 @@ class ConversationDataset(_BaseDataset):
     """Multi-turn conversation eval dataset."""
 
     tests: list[ConversationTestCase] = []
+
+    @model_validator(mode="after")
+    def _no_preflight(self) -> "ConversationDataset":
+        if self.preflight is not None:
+            raise ValueError(
+                "preflight is not supported for conversation datasets"
+            )
+        return self
 
     def scored_tests(self) -> list[ConversationTestCase]:
         """Cases that run and score: all of them, minus superseded ones

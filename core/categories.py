@@ -149,13 +149,15 @@ def unscored_count(cases: list[CaseOutcome]) -> int:
 
 
 def format_figures(
-    cases: list[CaseOutcome], since: dt.date | None = None
+    cases: list[CaseOutcome], since: dt.date | None = None, partial: bool = False
 ) -> list[str]:
     """Plain-text lines shared by `run` and `runs show`."""
     lines: list[str] = []
     scores = category_scores(cases)
     if any(c.category for c in cases):
-        lines.append("By category:")
+        lines.append(
+            "By category (cases that ran only):" if partial else "By category:"
+        )
         for name, s in scores.items():
             lines.append(f"  {name}: {s.passed}/{s.total}")
     if since is not None:

@@ -32,6 +32,7 @@ from core.evaluators.judge_support import (
 )
 from core.events import EventSink, NullEventSink
 from core.llm import JudgeConfigError
+from core.preflight import run_gated
 from core.models import (
     Artifact, ConversationTestCase, EvaluatorResult, Invocation, Result, Run, Score, UsageRecord,
 )
@@ -683,7 +684,25 @@ class Runner:
 
         scored_tests = dataset.scored_tests()
         attempts_by_case: list[list[_AttemptRecord]] = []
-        if is_sequential:
+        gate_fields: dict[str, Any] = {}
+        if dataset.preflight is not None:
+            gate = await run_gated(
+                scored_tests,
+                dataset.preflight,
+                repeat=repeat,
+                width=worker_count,
+                run_attempt=run_one,
+                case_outcome=lambda recs: self._aggregate_repeat_outcomes(
+                    [[a.outcome for a in recs]], k=1
+                )[0][0],
+            )
+            scored_tests = gate.tests
+            attempts_by_case = gate.attempts_by_case
+            gate_fields = gate.run_fields
+            for recs in attempts_by_case:
+                for rec in recs:
+                    results.extend(rec.results)
+        elif is_sequential:
             for t in scored_tests:
                 case_recs: list[_AttemptRecord] = []
                 for attempt_index in range(repeat):
@@ -733,6 +752,7 @@ class Runner:
             pass_at_1=mean_p1,
             pass_at_k=mean_pk,
             pass_pow_k=mean_ppk,
+            **gate_fields,
         )
 
     async def execute_conversation(

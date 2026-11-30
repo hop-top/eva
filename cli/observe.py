@@ -58,7 +58,7 @@ def _iso(dt) -> Optional[str]:
 
 def _run_json(run) -> dict:
     n_pass = sum(1 for x in run.results if x.passed)
-    return {
+    out = {
         "run_id": run.run_id,
         "dataset": run.dataset,
         "target": run.target,
@@ -68,6 +68,11 @@ def _run_json(run) -> dict:
         "duration_ms": run.duration_ms,
         "summary": {"passed": n_pass, "total": len(run.results)},
     }
+    if run.preflight is not None:
+        out["stopped_early"] = run.stopped_early
+        out["stop_reason"] = run.stop_reason
+        out["not_run"] = run.not_run
+    return out
 
 
 def _storage(db: Optional[str] = None):
@@ -199,6 +204,11 @@ def runs_show(
     console.print(f"  Dataset:    {run.dataset}")
     console.print(f"  Target:     {run.target}")
     console.print(f"  Status:     {status_str}")
+    if run.stopped_early:
+        console.print(
+            f"  [red]Stopped early[/red] ({run.stop_reason}): partial score, "
+            f"{run.not_run} cases not run"
+        )
     console.print(f"  Started at: {started}")
     console.print(f"  Duration:   {run.duration_ms}ms")
 

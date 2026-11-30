@@ -5,6 +5,7 @@ from typing import Literal, Optional
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from core.categories import CaseOutcome, CategoryScore, SinceScore
+from core.preflight import GATE_RUN_FIELDS, PreflightTable
 
 
 class Score(BaseModel):
@@ -121,6 +122,19 @@ class Run(BaseModel):
     pass_at_1: float | None = None
     pass_at_k: float | None = None
     pass_pow_k: float | None = None
+    # Preflight gate (datasets with a ``preflight:`` block); see core/preflight.py.
+    # ``stopped_early`` runs hold a partial score: cases not run have no result.
+    stopped_early: bool = False
+    stop_reason: str | None = None
+    skipped_categories: list[str] = []
+    not_run: int = 0
+    not_run_by_category: dict[str, int] = {}
+    preflight: PreflightTable | None = None
+
+    def to_json(self) -> str:
+        """JSON of the run; the gate fields appear only when a gate was active."""
+        exclude = GATE_RUN_FIELDS if self.preflight is None else None
+        return self.model_dump_json(exclude=exclude)
 
 
 # ---------------------------------------------------------------------------
