@@ -35,7 +35,7 @@ retry_policy:
 - `key_facts`: required facts (each a string or a list of accepted variants) and forbidden strings per case under `metadata.key_facts`, or `required`/`forbidden` in the contract. Score is found/total; `threshold` sets the pass bar.
 - `status_code` (alias `exit_code`; `expected`): a recorded command's exit status.
 - Code: `code_tests` runs extracted code in an isolated subprocess against `tests` (asserts) or `stdio` pairs; `require_isolation: true` scores 0 where no OS-level sandbox exists.
-- Tool calls: `tool_call_match` compares a chat target's logged tool calls with `metadata.expected_calls` (`match`: `single`, `first`, `ordered`, `parallel`, `none`).
+- Tool calls: `tool_call_match` compares a chat target's logged tool calls with `metadata.expected_calls` (`match`: `single`, `first`, `ordered`, `parallel`, `none`; a case's `metadata.call_match` overrides it).
 - Instruction following: `ifeval_check` needs `pip install "hop-top-eva[ifeval]"` and a one-time `eva data fetch`.
 - Judge, model scored: `relevance`, `hallucination`, `tone` (`expected_tone`), `task_completion`, `safety`, `tool_correctness`, `geval`, and the `rag:*` and `content:*` families.
 - `field: <key>` scopes `contains`, `regex`, `equals` and `status_code` to one top-level key of a JSON object input. A missing key or a non-object input scores 0.0.

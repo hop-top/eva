@@ -7,8 +7,9 @@
 # `tool_call_match` compares the calls the model returned with each case's
 # `metadata.expected_calls` (possible_answer format: function -> argument ->
 # accepted values; "" among them = argument may be omitted). The `match`
-# mode applies to the whole file; all four cases here are `parallel`
-# (any order, no extra calls).
+# mode applies to the whole file unless a case sets `metadata.call_match`
+# (same values) to override it; all four cases here use the `parallel`
+# default (any order, no extra calls).
 name: tool-call-match-sample
 
 target:
