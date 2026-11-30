@@ -3,7 +3,7 @@ from __future__ import annotations
 import time
 from dataclasses import dataclass, field
 from typing import Any
-from core.evaluators.judge_support import UsageCollector, run_judge_with_usage
+from core.evaluators.judge_support import UsageCollector, run_judge_scored
 from core.models import Contract, Result, Score, UsageRecord
 
 
@@ -50,7 +50,7 @@ async def evaluate_response(
 
         t0 = time.monotonic()
         if isinstance(evaluator, JudgeJob):
-            score, usage = await run_judge_with_usage(
+            score, usage = await run_judge_scored(
                 evaluator.evaluator,
                 evaluator.prompt,
                 response_text,
@@ -60,7 +60,7 @@ async def evaluate_response(
         elif getattr(evaluator, "needs_llm", False) and callable(
             getattr(evaluator, "evaluate", None)
         ):
-            score, usage = await run_judge_with_usage(evaluator, "", response_text)
+            score, usage = await run_judge_scored(evaluator, "", response_text)
             judge_usage.extend(usage)
         else:
             with UsageCollector(evaluator) as collector:

@@ -31,7 +31,7 @@ from core.evaluators.judge_support import (  # noqa: F401  (JUDGE_* re-exported)
     build_judge,
     judge_skip_reason,
     run_judge,
-    run_judge_with_usage,
+    run_judge_scored,
 )
 from core.evaluators.prose_assertion import ProseAssertionEvaluator
 from core.models import Score, UsageRecord
@@ -158,7 +158,7 @@ async def _run_judges(
     usage_records: list[UsageRecord] = []
     for ev, response_text in jobs:
         t0 = time.monotonic()
-        score, usage = await run_judge_with_usage(ev, prompt, response_text)
+        score, usage = await run_judge_scored(ev, prompt, response_text)
         results.append((score, int((time.monotonic() - t0) * 1000)))
         usage_records.extend(usage)
     return results, usage_records

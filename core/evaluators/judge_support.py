@@ -319,8 +319,13 @@ async def run_judge_with_usage(
     invocation_id: str = "",
     max_retries: int = 2,
     **context: Any,
-) -> tuple[Score, list[UsageRecord]]:
-    """Score ``(prompt, response)`` with bounded retries and return judge usage records."""
+) -> tuple[Score | None, list[UsageRecord]]:
+    """Score ``(prompt, response)`` with bounded retries and return judge usage records.
+
+    ``None`` is the evaluator's answer "not applicable to this case" (dataset
+    evaluators such as ``tool_call_match`` return it); it is passed through,
+    not retried.
+    """
     attempts = max(0, max_retries) + 1
     last_score: Score | None = None
     last_exc: Exception | None = None
@@ -334,6 +339,8 @@ async def run_judge_with_usage(
                 last_exc = e
                 last_score = None
                 continue
+            if score is None:
+                return None, collector.to_usage_records(invocation_id=invocation_id)
             if (score.metadata or {}).get("parse_error") is True:
                 last_score = score
                 last_exc = None
@@ -353,6 +360,21 @@ async def run_judge_with_usage(
     )
 
 
+async def run_judge_scored(
+    evaluator: Any, prompt: str, response: str, **kwargs: Any
+) -> tuple[Score, list[UsageRecord]]:
+    """``run_judge_with_usage`` for callers that score one (prompt, response)
+    pair with no dataset case (gateway, contract mode): they have nowhere to
+    record "not applicable", so it becomes a failing score with a reason."""
+    score, usage = await run_judge_with_usage(evaluator, prompt, response, **kwargs)
+    if score is None:
+        score = Score(
+            value=0.0,
+            reason="evaluator not applicable here: it scores dataset cases only",
+        )
+    return score, usage
+
+
 async def run_judge(
     evaluator: Any,
     prompt: str,
@@ -360,9 +382,9 @@ async def run_judge(
     *,
     max_retries: int = 2,
     **context: Any,
-) -> Score:
+) -> Score | None:
     """Score ``(prompt, response)`` with bounded retries on errors and parse failures."""
     score, _ = await run_judge_with_usage(
         evaluator, prompt, response, max_retries=max_retries, **context
     )
-    return score
+    return score  # None: not applicable
