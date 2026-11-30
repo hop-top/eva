@@ -15,7 +15,7 @@ eva dataset check bench/
 
 - Cases are appended, never edited. A wrong case stays and a new case names it with `supersedes: <old id>`; the old one drops out of scoring.
 - `eva dataset check` exits `3` on an edited, removed or unrecorded case; `eva run` does the same check first. After appending by hand, `eva dataset lock` records the new cases.
-- `eva dataset import` sources: `babilong`, `mmlupro`, `summedits`, `humanevalplus`, `mbppplus`, `naturalplan`. A larger `--n` with the same `--seed` only appends.
+- `eva dataset import` sources: `babilong`, `mmlupro`, `summedits`, `humanevalplus`, `mbppplus`, `naturalplan`, `bfcl` (tool calling, `tool_call_match`), `ifeval` (instruction following, `ifeval_check`; needs the `ifeval` extra); `ifbench` is refused until its licence is confirmed. A larger `--n` with the same `--seed` only appends.
 
 ## Run only what is missing
 
