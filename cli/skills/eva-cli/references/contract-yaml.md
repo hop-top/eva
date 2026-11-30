@@ -36,6 +36,7 @@ retry_policy:
 - `status_code` (alias `exit_code`; `expected`): a recorded command's exit status.
 - Code: `code_tests` runs extracted code in an isolated subprocess against `tests` (asserts) or `stdio` pairs; `require_isolation: true` scores 0 where no OS-level sandbox exists.
 - Tool calls: `tool_call_match` compares a chat target's logged tool calls with `metadata.expected_calls` (`match`: `single`, `first`, `ordered`, `parallel`, `none`; a case's `metadata.call_match` overrides it).
+- Call rules: `call_rules` grades the same log by `metadata.call_rules` (`required`, `forbidden`, `allowed`, `before`, `max_calls`, `last`, `args`, `counts`); score = checks satisfied / total, `threshold` as `key_facts`. A case's `tool_replies` (`max_steps`, `default`, `rules` with `when` `nth`/`after`/`arg_contains`) scripts tool results so the model works step by step.
 - Instruction following: `ifeval_check` needs `pip install "hop-top-eva[ifeval]"` and a one-time `eva data fetch`.
 - Judge, model scored: `relevance`, `hallucination`, `tone` (`expected_tone`), `task_completion`, `safety`, `tool_correctness`, `geval`, and the `rag:*` and `content:*` families.
 - `field: <key>` scopes `contains`, `regex`, `equals` and `status_code` to one top-level key of a JSON object input. A missing key or a non-object input scores 0.0.
