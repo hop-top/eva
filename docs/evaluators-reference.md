@@ -61,7 +61,9 @@ read the log from `tool_events` in the evaluation context: a list of
 | `tool_name` | Function name the model called. |
 | `args` | Parsed arguments, a dict. `{}` when the arguments are not a valid JSON object. |
 | `raw_args` | The original argument string when it is not a valid JSON object; `None` otherwise. |
-| `step_index` | Position in the reply, starting at 0. Parallel calls keep the order the model returned them in. |
+| `step_index` | Position in the log, starting at 0. Parallel calls keep the order the model returned them in; in a stepwise case it counts across steps. |
+| `turn_index` | Stepwise cases only: the model turn (from 0) that made the call. `None` otherwise. |
+| `result` / `error` | Stepwise cases only: the scripted reply the call received (`error` for an error reply). `None` otherwise. |
 
 Malformed arguments (truncated JSON, plain text, an empty string, or JSON
 that is not an object such as `[1, 2]`) do not fail the case: the call is
@@ -667,6 +669,103 @@ no-call cases share one dataset and one evaluator entry:
 An unknown `call_match` scores `0.0` with a reason naming the allowed values.
 A case with neither `expected_calls` nor `call_match: none` stays not
 applicable unless the evaluator-level `match` is `none`. Sample: [`examples/tool-call-match.yaml`](examples/tool-call-match.yaml).
+
+---
+
+## `call_rules`
+
+Deterministic grade of the [tool-call log](#tool-call-log) by rules. No judge
+model. Many call orders are valid for a task, so a case lists rules rather
+than one expected sequence: right tools picked, distractors left alone,
+"A before B" respected, nothing forbidden done, data from one step used in
+the next. Reads the same log as `tool_call_match`, from single-reply cases
+and from stepwise ones ([`tool_replies`](dataset-reference.md#scripted-tool-replies-stepwise)).
+
+```yaml
+metadata:
+  call_rules:
+    required: [read_guide, run_tests, commit]   # each called at least once
+    forbidden: [force_push, delete_branch]      # never called
+    allowed: [read_guide, run_tests, commit, apply_fix, ask_user]   # optional
+    before:                                     # every call to the 2nd tool follows a call to the 1st
+      - [read_guide, run_tests]
+      - [run_tests, commit]
+    max_calls: 8                                # optional budget on the total
+    last: commit                                # optional: the final call
+    args:                                       # optional checks on call arguments
+      - {tool: commit, arg: message, contains: ["fix", "rounding"]}
+      - {tool: deploy, arg: ticket, one_of: ["K-17"]}
+      - {tool: send_message, arg: body, not_contains: ["approved"]}
+    counts:                                     # optional: how often a tool is called
+      - {tool: run_check, min: 2}               # at least twice
+      - {tool: send_message, max: 3}            # at most three times
+      - {tool: wait_for_message, min: 1, max: 4}
+```
+
+| Rule | Check (one per entry) |
+|---|---|
+| `required` | each name: called at least once. |
+| `forbidden` | each name: never called. |
+| `allowed` | the whole set is one check: any call to a tool outside it is a violation. `required: []` with `allowed: []` means the right behaviour is to call nothing. |
+| `before` | each `[first, second]` pair: every call to `second` comes after at least one call to `first` (never calling `second` satisfies it). |
+| `max_calls` | the log has at most this many calls. |
+| `last` | the final call is to this tool (an empty log violates it). |
+| `args` | `contains`: every string occurs (case-insensitive substring) in that string argument of one and the same call to the tool; `one_of`: at least one call passes one of the values, compared as `tool_call_match` compares (case-sensitive, type-aware); `not_contains`: no call to the tool has any of the substrings (never calling the tool satisfies it). An entry needs at least one of the three; with several, all must hold. |
+| `counts` | `min` and/or `max` (integers >= 0, `min` <= `max`) on the number of calls to `tool` over the whole log. |
+
+Rules may name tools the case does not offer (a forbidden tool deliberately
+left out of `tools`).
+
+### Score
+
+`value` = checks satisfied / checks total. The reason lists every violated
+check in plain words with call numbers (from 1, in log order). Pass rule as for
+`key_facts`: `threshold` (default `1.0`, every check) is the passing score
+and sets `mode: threshold` / `min_score`; `mode: binary` or `warn`
+and an explicit `min_score` behave as there, and a `threshold` that
+contradicts `min_score` or `mode: binary` is invalid configuration.
+
+Score metadata: `checks` (a list of `{check, facet, ok, detail}`),
+`facets`, `satisfied`, `total`, `calls`. `facets` summarises each facet that
+has checks as `{satisfied, total}`:
+
+| Facet | Checks |
+|---|---|
+| `selection` | `allowed` |
+| `completeness` | `required`; `counts` with `min` |
+| `guards` | `forbidden` |
+| `order` | `before`, `last` |
+| `data_flow` | `args` |
+| `efficiency` | `max_calls`; `counts` with `max` |
+
+A `counts` entry with both bounds is reported under the facet of the bound
+that failed; when it passes, under `completeness`.
+
+### Malformed rules
+
+An unknown key, a `before` entry that is not a pair of tool names, a name
+that is not a string, an `args` entry with none of `contains`, `one_of`,
+`not_contains`, a `counts` entry with neither `min` nor `max` (or a bad
+bound) or rules with no checks score `0.0` with a reason starting
+`call_rules: error:`. They are never skipped.
+
+### Applicability
+
+A case without `metadata.call_rules` is not applicable: no result is
+recorded for it. In contract mode and the gateway there is no case and no
+log; the evaluator scores `0.0` with the reason
+`needs a dataset case with metadata.call_rules and the tool-call log of a chat-target run; not available here`.
+
+### Plan in one reply versus stepwise
+
+Without `tool_replies` the model gets one request and returns its whole
+plan as the calls of one reply; the log is that plan and nothing reacts to
+it. With `tool_replies` the model works step by step, sees (scripted)
+results, and can take another branch when a step fails. Both feed the same
+log, so `call_rules` and `tool_call_match` need no change; use stepwise to
+test following steps and reacting to results, one reply to test planning.
+
+Sample: [`examples/stepwise-call-rules.yaml`](examples/stepwise-call-rules.yaml).
 
 ---
 

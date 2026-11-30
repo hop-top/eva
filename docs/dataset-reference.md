@@ -210,10 +210,70 @@ identical to before.
   `none`, a named function -> `{type: tool, name}`.
 - URL targets ignore `tools`.
 
-One request is sent. Eva does not run the tools and sends no follow-up
-turn: every tool call in the reply is recorded in the case's tool-call
-log (see [Tool-call log](evaluators-reference.md#tool-call-log)). A reply
-without tool calls records an empty log, not an error.
+Without `tool_replies` (next section) one request is sent. Eva does not
+run the tools and sends no follow-up turn: every tool call in the reply is
+recorded in the case's tool-call log (see
+[Tool-call log](evaluators-reference.md#tool-call-log)). A reply without
+tool calls records an empty log, not an error.
+
+### Scripted tool replies (stepwise)
+
+`tool_replies` makes the model see tool results and continue for several
+steps. The replies are scripted per case; nothing is executed or evaluated.
+
+```yaml
+tests:
+  - id: fix-then-verify
+    input: "..."
+    tools: [...]
+    tool_replies:
+      max_steps: 8                  # model turns; default 8
+      default: {content: "ok"}      # when no rule matches; absent = error reply
+      rules:                        # first matching rule wins, top to bottom
+        - tool: run_tests
+          when: {nth: 1}            # 1st call to this tool (1-based)
+          reply: {content: "3 failed: test_a, test_b, test_c"}
+        - tool: run_tests
+          when: {after: [apply_fix]}   # every listed tool called earlier in the case
+          reply: {content: "all 12 passed"}
+        - tool: deploy
+          when: {arg_contains: {env: "prod"}}   # case-insensitive substring of a string argument
+          reply: {error: "permission denied: prod requires approval"}
+```
+
+- A reply is `content` (a string, or any JSON value, which is serialised)
+  or `error` (a string, sent in the provider's failed-tool form). A call no
+  rule matches gets `default`; with no `default` it gets the error
+  `unknown tool or no reply scripted`.
+- `when` keys (`nth`, `after`, `arg_contains`) combine with AND; a rule
+  without `when` always matches. Counts and `after` restart for each case
+  and each `--repeat` attempt.
+- The loop sends the request and `tools`, records the calls of each reply,
+  appends the assistant turn and one result per call, and asks again. It
+  stops when a reply has no tool call (its text is the response; stop
+  reason `no_tool_call`) or after `max_steps` model turns (the response is
+  the last reply's text, possibly empty; stop reason `max_steps`).
+  `tool_choice` applies to the first turn only.
+- `openai`: assistant message with `tool_calls`, then one `role: tool`
+  message per call (`tool_call_id`); a failed tool's content is
+  `Error: <message>`. `anthropic`: assistant `tool_use` blocks, then one
+  user message holding a `tool_result` block per call (`is_error: true` on
+  failure).
+- The tool-call log holds every call of every step, in order. Each call
+  has `step_index` (0-based position in the whole log), `turn_index` (the
+  model turn that made it), `result` (the scripted reply) or `error` (an
+  error reply). The stop reason is stored in the invocation's metadata
+  (`stop_reason`) and passed to evaluators as `stop_reason`. Token usage
+  and latency are summed over the steps and stored as one usage row.
+- A target error at any step is the case's target error.
+- Configuration errors at load: `tool_replies` without `tools`; unknown
+  keys; a rule (`tool`, or a name in `after`) not in `tools`; `nth` or
+  `max_steps` below 1; a reply with both or neither of `content` and
+  `error`; a URL target; a conversation case.
+
+Grade the log with [`call_rules`](evaluators-reference.md#call_rules) (rules,
+many orders valid) or `tool_call_match` (one exact list). Sample:
+[`examples/stepwise-call-rules.yaml`](examples/stepwise-call-rules.yaml).
 
 ### Expected tool calls
 
