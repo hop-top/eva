@@ -18,7 +18,7 @@ Writing or changing a contract: read `references/contract-yaml.md` for evaluator
 
 ## Gate on exit codes
 
-- `0` every evaluator passed, `1` at least one failed, `2` bad input. Decide pass or fail from the exit code alone.
+- `0` every evaluator passed, `1` at least one failed, `2` bad input, `4` dataset run stopped early (partial). Decide pass or fail from the exit code alone.
 - `2` with `evaluator 'X': ...` on stderr names the evaluator and the config key to fix; nothing ran.
 - `eva contract validate` and `eva contract diff` exit `1` on an invalid contract or a regression. Run `diff` before shipping a contract change.
 - Standalone `run`: `--format json` is the default when stdout is not a terminal. A pass prints the report on stdout; a failure prints it on stderr and leaves stdout empty, so capture both streams.

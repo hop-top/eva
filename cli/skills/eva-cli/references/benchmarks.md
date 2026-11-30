@@ -41,3 +41,10 @@ eva results import results/
 - `compare` counts only cases both models answered at the same case hash and lists the ids only one side passed. `--dataset-file` adds per-category figures and drops superseded cases.
 - Exported JSONL is the durable copy: commit it, import it on another machine. Import keeps the earlier result on a conflict and exits `1` to report it.
 - Per-category pass counts also appear in `eva run` output, `eva runs show --run-id <id>` and `eva compare`; `--since YYYY-MM-DD` adds accuracy on cases added since that date.
+
+## Stop a doomed run early
+
+Add `preflight:` to `dataset.yaml` (`per_category`, `min_pass_ratio`, `on_category_zero: skip|stop|ignore`, `max_consecutive_target_errors`). `eva run` then runs flagged cases (`metadata.preflight: true`) or the first cases of each category first, and stops when the pass ratio is too low or the target keeps erroring.
+
+- Exit `4` = stopped early: partial score, not a verdict on the model. JSON has `stopped_early`, `stop_reason` (`preflight_ratio`, `preflight_category`, `target_errors`), `not_run`, `skipped_categories`, `preflight`.
+- Not-run cases have no result: fix the target, then `--missing` runs them. `--dry-run` lists the preflight set; `--no-preflight` runs everything.

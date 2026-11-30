@@ -305,6 +305,7 @@ schema version, separate from the Eva release version:
 | `1.1.0` | Adds `runrecord.skipped_json` (nullable JSON list); older rows read back as `[]` |
 | `1.2.0` | Adds `invocationrecord.attempt_index` and `runrecord` repeat / `pass_at_1` / `pass_at_k` / `pass_pow_k` columns |
 | `1.3.0` | Adds `invocationrecord.transcript_artifact_id`, `evaluatorresultrecord.turn_index`, and `toolcallrecord.turn_index` |
+| `1.4.0` | Adds `runrecord.preflight_json` (nullable JSON object: preflight gate fields of a run); older rows read back as runs without a gate |
 
 On every open Eva creates missing tables, then checks the version. A
 database from before `1.1.0` is backed up, then migrated once; later opens do

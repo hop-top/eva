@@ -290,6 +290,58 @@ eva run --dataset docs/examples/local-openai-coding-reasoning.yaml --no-tui
 eva runs show --run-id 3fa91c02
 ```
 
+## Preflight gate
+
+A long dataset run is wasted when the target is broken (wrong chat template,
+a stop token that empties every reply, no tool support, context too small,
+endpoint down) or far below par. `preflight:` makes a run check a small group
+first and stop early. It works in a YAML dataset and in a directory dataset's
+`dataset.yaml`; flat datasets only (a conversation dataset with `preflight:`
+fails to load).
+
+```yaml
+preflight:
+  per_category: 2                    # cases per category when none is flagged; default 2
+  min_pass_ratio: 0.5                # over the preflight cases; default 0.5
+  on_category_zero: skip             # skip | stop | ignore; default skip
+  max_consecutive_target_errors: 3   # default 3; whole run, not only preflight
+```
+
+Without a `preflight:` block a run is unchanged. Bad values (`min_pass_ratio`
+outside 0..1, `per_category` or `max_consecutive_target_errors` below 1, an
+unknown `on_category_zero`, an unknown key) fail the load with exit `2`.
+
+**Selection**, before any target call, in dataset order: cases with
+`metadata.preflight: true` are the preflight set; a category with none flagged
+contributes its first `per_category` scored cases. Cases without a category
+form one group. Selection sees only the cases the run was narrowed to
+(`--missing`, `--category`, `--limit`).
+
+**Order.** The preflight set runs first, then the rest in dataset order. A
+preflight case is an ordinary result and never runs twice. With `--repeat N`
+each preflight case runs its N attempts; the gate reads the case-level pass.
+
+**Gate**, once the preflight set is done. A case passes as the run decides
+(every applied evaluator passed); a case no evaluator applied to is left out.
+
+- pass ratio (passed / preflight cases) below `min_pass_ratio`: stop the run
+  (`preflight_ratio`);
+- else a category whose preflight cases all failed: `skip` drops that
+  category's remaining cases from this run, `stop` stops the run
+  (`preflight_category`), `ignore` continues with everything.
+
+**Breaker**, first case to last: `max_consecutive_target_errors` consecutive
+cases whose target call errored (transport error, timeout, HTTP error) stop
+the run (`target_errors`). A scored answer, right or wrong, resets the count.
+An empty reply is a wrong answer, not a target error. With `--repeat`, a case
+counts as errored when every attempt errored. With `--concurrency N` cases run
+in groups of N and the breaker is checked between groups.
+
+A stopped run keeps the results it has; the cases not run have none, so
+`eva run --missing` picks them up later. Skipped categories are left without
+results the same way. See [cli-reference.md](cli-reference.md#preflight-gate)
+for the output and exit code.
+
 ## Case categories
 
 A case names its category and when it was added in `metadata`:
