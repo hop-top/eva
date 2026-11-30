@@ -3,7 +3,7 @@
 
 One row per request through the Hugging Face dataset viewer (rows API), the
 dataset's repo head through the Hub API, a git repo head through smart HTTP
-(no API quota), and one raw JSON file. Requests are spaced, and 429 / 5xx /
+(no API quota), and one raw JSON or JSON-lines file. Requests are spaced, and 429 / 5xx /
 connection errors are retried with backoff (``Retry-After`` honoured). Any
 failure left after the retries raises ``FetchError``; nothing is cached on
 disk.
@@ -122,3 +122,16 @@ class Fetcher:
 
     def raw_json(self, repo: str, rev: str, path: str):
         return self._json(RAW.format(repo=repo, rev=rev, path=path))
+
+    def raw_jsonl(self, repo: str, rev: str, path: str) -> list:
+        """One raw file at a commit, one JSON value per non-blank line."""
+        url = RAW.format(repo=repo, rev=rev, path=path)
+        out = []
+        for n, line in enumerate(self._get(url).decode("utf-8").splitlines(), 1):
+            if not line.strip():
+                continue
+            try:
+                out.append(json.loads(line))
+            except ValueError as e:
+                raise FetchError(f"{url}: line {n} not JSON ({e})") from None
+        return out
