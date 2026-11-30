@@ -6,6 +6,7 @@ The schema version is a line of its own, not the package version:
 * ``1.1.0``: adds ``runrecord.skipped_json`` (nullable text, JSON list)
 * ``1.2.0``: adds ``invocationrecord.attempt_index`` and ``runrecord`` repeat/pass@k columns
 * ``1.3.0``: adds ``invocationrecord.transcript_artifact_id``, ``evaluatorresultrecord.turn_index``, and ``toolcallrecord.turn_index``
+* ``1.4.0``: adds ``runrecord.preflight_json`` (nullable text, JSON object)
 
 ``SqliteStorage`` calls :func:`migrate_sqlite` right after ``create_all`` on
 every open. The version is recorded by hop-top-kit's migrator in
@@ -31,12 +32,14 @@ SCHEMA = "state"  # driver name; also Migration.schema
 BASE_VERSION = "1.0.0"
 V1_1_0 = "1.1.0"
 V1_2_0 = "1.2.0"
-SCHEMA_VERSION = "1.3.0"
+V1_3_0 = "1.3.0"
+SCHEMA_VERSION = "1.4.0"
 RUNS_TABLE = "runrecord"
 INVOCATIONS_TABLE = "invocationrecord"
 EVALUATOR_RESULTS_TABLE = "evaluatorresultrecord"
 TOOL_CALLS_TABLE = "toolcallrecord"
 SKIPPED_COLUMN = "skipped_json"
+PREFLIGHT_COLUMN = "preflight_json"
 ATTEMPT_INDEX_COLUMN = "attempt_index"
 TRANSCRIPT_ARTIFACT_COLUMN = "transcript_artifact_id"
 TURN_INDEX_COLUMN = "turn_index"
@@ -96,9 +99,11 @@ def _baseline(db_path: Path):
         has_transcript = (not inv_cols) or (TRANSCRIPT_ARTIFACT_COLUMN in inv_cols)
         has_er_turn = (not er_cols) or (TURN_INDEX_COLUMN in er_cols)
         has_tc_turn = (not tc_cols) or (TURN_INDEX_COLUMN in tc_cols)
-        if has_transcript and has_er_turn and has_tc_turn:
-            return SCHEMA_VERSION
-        return V1_2_0
+        if not (has_transcript and has_er_turn and has_tc_turn):
+            return V1_2_0
+        if PREFLIGHT_COLUMN not in run_cols:
+            return V1_3_0
+        return SCHEMA_VERSION
 
     return baseline
 
@@ -226,6 +231,30 @@ def _verify_conversation_columns(db_path: Path) -> None:
         )
 
 
+def _add_preflight_column(db_path: Path) -> None:
+    """1.3.0 -> 1.4.0, in one transaction; safe to run twice."""
+    conn = sqlite3.connect(db_path, isolation_level=None)
+    try:
+        conn.execute("BEGIN IMMEDIATE")
+        try:
+            cols = {r[1] for r in conn.execute(f"PRAGMA table_info({RUNS_TABLE})")}
+            if PREFLIGHT_COLUMN not in cols:
+                conn.execute(
+                    f"ALTER TABLE {RUNS_TABLE} ADD COLUMN {PREFLIGHT_COLUMN} TEXT"
+                )
+            conn.execute("COMMIT")
+        except BaseException:
+            conn.execute("ROLLBACK")
+            raise
+    finally:
+        conn.close()
+
+
+def _verify_preflight_column(db_path: Path) -> None:
+    if PREFLIGHT_COLUMN not in _columns(db_path):
+        raise RuntimeError(f"{RUNS_TABLE}.{PREFLIGHT_COLUMN} missing after migration")
+
+
 def _registry(db_path: Path) -> Registry:
     reg = Registry()
     reg.register(
@@ -246,10 +275,18 @@ def _registry(db_path: Path) -> Registry:
     )
     reg.register(
         Migration(
-            SCHEMA_VERSION,
+            V1_3_0,
             SCHEMA,
             up=lambda: _add_conversation_columns(db_path),
             verify=lambda: _verify_conversation_columns(db_path),
+        )
+    )
+    reg.register(
+        Migration(
+            SCHEMA_VERSION,
+            SCHEMA,
+            up=lambda: _add_preflight_column(db_path),
+            verify=lambda: _verify_preflight_column(db_path),
         )
     )
     return reg

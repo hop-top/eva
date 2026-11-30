@@ -6,6 +6,7 @@ from typing import Any, Optional
 from sqlmodel import Field, Session, SQLModel, create_engine, select
 from core.adapters import CaseResultStore, StorageAdapter
 from core.redaction import redact_artifact, sanitize_content
+from core.preflight import GATE_RUN_FIELDS
 from core.storage_schema import migrate_sqlite
 from core.models import (
     Annotation, Artifact, ContractVersion,
@@ -27,6 +28,8 @@ class RunRecord(SQLModel, table=True):
     pass_at_1: Optional[float] = None
     pass_at_k: Optional[float] = None
     pass_pow_k: Optional[float] = None
+    # JSON of the preflight gate fields; NULL on runs without a gate (schema 1.4.0).
+    preflight_json: Optional[str] = None
 
 
 # ---------------------------------------------------------------------------
@@ -272,6 +275,10 @@ class SqliteStorage(StorageAdapter, CaseResultStore):
             pass_at_1=run.pass_at_1,
             pass_at_k=run.pass_at_k,
             pass_pow_k=run.pass_pow_k,
+            preflight_json=(
+                run.model_dump_json(include=GATE_RUN_FIELDS)
+                if run.preflight is not None else None
+            ),
         )
         with Session(self.engine) as session:
             session.merge(record)
@@ -748,4 +755,5 @@ class SqliteStorage(StorageAdapter, CaseResultStore):
             pass_at_1=record.pass_at_1,
             pass_at_k=record.pass_at_k,
             pass_pow_k=record.pass_pow_k,
+            **(json.loads(record.preflight_json) if record.preflight_json else {}),
         )

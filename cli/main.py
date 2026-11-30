@@ -209,6 +209,11 @@ def run(
         help="Dataset mode: list the case ids that would run; no target call, "
         "nothing stored.",
     ),
+    no_preflight: bool = typer.Option(
+        False, "--no-preflight",
+        help="Dataset mode: run every case even when the dataset configures a "
+        "preflight gate.",
+    ),
     repeat: int | None = typer.Option(
         None, "--repeat",
         help="Dataset mode: run each scored case N times (default: 1) and "
@@ -278,6 +283,9 @@ def run(
                 "[red]Error:[/red] --missing/--category/--limit/--dry-run "
                 "apply to dataset mode only"
             )
+            raise typer.Exit(2)
+        if no_preflight:
+            console.print("[red]Error:[/red] --no-preflight applies to dataset mode only")
             raise typer.Exit(2)
         if repeat is not None or k is not None:
             console.print("[red]Error:[/red] --repeat/--k apply to dataset mode only")
@@ -383,6 +391,8 @@ def run(
     except (ValueError, FileNotFoundError) as e:
         console.print(f"[red]Error:[/red] {e}")
         raise typer.Exit(2)
+    if no_preflight:
+        ds = ds.model_copy(update={"preflight": None})
     if ds.append_only:
         from core.append_only import check as _check_append_only
 
@@ -453,7 +463,7 @@ def run(
                 from core.categories import since_score
 
                 eva_run.since = since_score(eva_run.cases, since_date)
-            print(eva_run.model_dump_json())
+            print(eva_run.to_json())
         else:
             if no_tui:
                 eva_run = asyncio.run(runner.execute(ds, repeat=repeat_n, k=k))
@@ -461,9 +471,13 @@ def run(
             else:
                 eva_run = _run_with_tui(runner, ds, repeat=repeat_n, k=k)
             from core.categories import format_figures
+            from core.preflight import format_stop_lines
 
-            for line in format_figures(eva_run.cases, since_date):
+            partial = eva_run.stopped_early or bool(eva_run.skipped_categories)
+            for line in format_figures(eva_run.cases, since_date, partial=partial):
                 console.print(escape(line))
+            for line in format_stop_lines(eva_run):
+                console.print(escape(line), soft_wrap=True)
     except (EvaluatorConfigError, JudgeConfigError) as e:
         # Raised before any target call (evaluator config or missing judge/simulator model).
         console.print(f"[red]Error:[/red] {escape(str(e))}")
@@ -477,6 +491,8 @@ def run(
 
     storage.save_run(eva_run)
 
+    if eva_run.stopped_early:
+        raise typer.Exit(4)  # preflight gate or target-error breaker stopped the run
     raise typer.Exit(0 if eva_run.passed else 1)
 
 
@@ -554,6 +570,8 @@ def _build_call_agent(ds: Any, timeout_s: float | None = None):
 
 def _print_selection(ds, sel, missing_only, category, dry_run, fmt) -> None:
     """Report the cases `eva run` would run (--dry-run) or that nothing is left to run."""
+    from core.preflight import preflight_plan
+
     ids = sel.ids
     tid = ds.result_target_id
     if fmt == "json":
@@ -567,6 +585,8 @@ def _print_selection(ds, sel, missing_only, category, dry_run, fmt) -> None:
         if missing_only:
             out["missing"] = sel.missing
         out["selected"] = ids
+        if ds.preflight is not None and dry_run:
+            out["preflight"] = preflight_plan(sel.selected, ds.preflight)
         print(json.dumps(out))
     elif not ids:
         scope = f"case in category {category!r}" if category is not None else "case"
@@ -575,6 +595,10 @@ def _print_selection(ds, sel, missing_only, category, dry_run, fmt) -> None:
         print(f"Would run {len(ids)} of {sel.scored} cases of {ds.name} for {tid}:")
         for i in ids:
             print(f"  {i}")
+        if ds.preflight is not None and dry_run:
+            print("Preflight set (runs first):")
+            for cat, pids in preflight_plan(sel.selected, ds.preflight).items():
+                print(f"  {cat}: {', '.join(pids)}")
 
 
 def _print_repeat_summary(eva_run) -> None:
@@ -611,7 +635,8 @@ def _print_plain(eva_run) -> None:
             f"  {icon} "
             + escape(f"{sample} · {ev_label} ({r.duration_ms}ms){why}")
         )
-    console.print(f"\nResults: {passed}/{total} Passed.  Run: {eva_run.run_id}")
+    partial = "  (partial: run stopped early)" if eva_run.stopped_early else ""
+    console.print(f"\nResults: {passed}/{total} Passed.  Run: {eva_run.run_id}{partial}")
     _print_repeat_summary(eva_run)
 
 

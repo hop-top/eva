@@ -666,7 +666,7 @@ def test_storage_schema_migration_1_2_0_to_1_3_0(tmp_path: Path):
 
     storage = SqliteStorage(f"sqlite:///{db_path}")
 
-    assert storage_schema.SCHEMA_VERSION == "1.3.0"
+    assert storage_schema.SCHEMA_VERSION == "1.4.0"
     assert "transcript_artifact_id" in _table_columns(db_path, "invocationrecord")
     assert "turn_index" in _table_columns(db_path, "evaluatorresultrecord")
     assert "turn_index" in _table_columns(db_path, "toolcallrecord")
@@ -674,7 +674,7 @@ def test_storage_schema_migration_1_2_0_to_1_3_0(tmp_path: Path):
     version_file = (
         storage_schema.schema_dir(db_path) / storage_schema.SCHEMA / "version"
     )
-    assert version_file.read_text() == "1.3.0"
+    assert version_file.read_text() == "1.4.0"
 
     # Legacy 1.2.0 rows read cleanly with None defaults
     detail = get_invocation_detail(storage, "inv-120")
