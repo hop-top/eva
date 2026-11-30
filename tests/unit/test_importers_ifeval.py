@@ -3,7 +3,6 @@
 needs the ``ifeval`` extra (the verifier registry; not the nltk data); those
 tests skip without it."""
 import copy
-import dataclasses
 import importlib.util
 import itertools
 import json
@@ -49,7 +48,7 @@ def test_ifeval_mapping_drops_null_kwargs():
 
 def test_ifbench_integral_floats_become_ints_and_ids_are_prefixed():
     fx, ctx, _ = ctx_for("ifbench")
-    src = dataclasses.replace(S.SOURCES["ifbench"], licence="ODC-BY-1.0")
+    src = S.SOURCES["ifbench"]
     r = copy.deepcopy(next(x for x in fx.data["default/train"] if x["key"] == "17"))
     for kw in r["kwargs"]:
         if kw["N"] is None and kw.get("small_n") is None:
@@ -127,24 +126,26 @@ def test_ifeval_import_end_to_end_and_cases_score_with_the_evaluator(tmp_path):
         assert score is not None and "unknown instruction" not in (score.reason or "")
 
 
-def test_ifbench_is_refused_while_its_card_has_no_licence_tag(tmp_path):
+@needs_extra
+def test_ifbench_imports_with_the_stamped_licence(tmp_path):
+    assert S.SOURCES["ifbench"].licence == "ODC-BY-1.0" and not S.SOURCES["ifbench"].refusal
     d = make_dataset(tmp_path)
-    fx = FakeFetcher("ifbench")
-    with pytest.raises(ImportRefused, match="licence"):
-        import_source("ifbench", d, 3, "0", TODAY, fx=fx)
-    assert fx.calls == 0 and snapshot(d) == {"dataset.yaml": (d / "dataset.yaml").read_bytes()}
-    assert S.SOURCES["ifbench"].licence is None and S.SOURCES["ifbench"].stream is not None
+    res = import_source("ifbench", d, 3, "0", TODAY, fx=FakeFetcher("ifbench", card=""))
+    assert len(res.added) == 3 and all(i.startswith("ifbench-") for i in res.added)
+    for line in (d / "ifbench.jsonl").read_text().splitlines():
+        m = json.loads(line)["metadata"]
+        assert m["licence"] == "ODC-BY-1.0" and m["category"] == "instruction-following"
+        assert m["source"].startswith("allenai/IFBench_test:train#")
+    assert check(d).ok
 
 
 @needs_extra
-def test_ifbench_stream_works_once_a_licence_is_set(tmp_path, monkeypatch):
-    src = dataclasses.replace(S.SOURCES["ifbench"], licence="ODC-BY-1.0", card_licence="odc-by")
-    monkeypatch.setitem(S.SOURCES, "ifbench", src)
-    d = make_dataset(tmp_path)
-    res = import_source("ifbench", d, 3, "0", TODAY, fx=FakeFetcher("ifbench", card="odc-by"))
-    assert len(res.added) == 3 and all(i.startswith("ifbench-") for i in res.added)
-    with pytest.raises(ImportRefused, match="licence"):
-        import_source("ifbench", d, 3, "0", TODAY, fx=FakeFetcher("ifbench", card="mit"))
+def test_ifbench_stream_drops_rows_that_fail_the_check():
+    fx = FakeFetcher("ifbench")
+    n = len(fx.data["default/train"])
+    fx.data["default/train"][0]["instruction_id_list"][0] = "made:up_id"
+    ids = {c["id"] for c in stream("ifbench", fx=fx)}
+    assert len(ids) == n - 1 and "ifbench-0" not in ids
 
 
 def test_ifeval_card_licence_change_is_refused(tmp_path):

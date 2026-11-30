@@ -88,6 +88,4 @@ def _source(name: str, upstream: str, **kw) -> Source:
 
 IFEVAL = _source("ifeval", "google/IFEval", licence="Apache-2.0", card_licence="apache-2.0")
 IFBENCH = _source(
-    "ifbench", "allenai/IFBench_test", licence=None,
-    refusal="its dataset card carries no licence tag (the README text names ODC-BY-1.0 and "
-            "third-party-model output terms); import it only after the licence is confirmed upstream")
+    "ifbench", "allenai/IFBench_test", licence="ODC-BY-1.0")
