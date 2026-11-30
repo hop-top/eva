@@ -264,6 +264,64 @@ def test_llm_judge_passes_pinned_temperature():
     assert call.kwargs.get("temperature") == JUDGE_TEMPERATURE
 
 
+class UnsupportedParamsError(Exception):
+    """Stand-in named like litellm's client-side rejection."""
+
+
+def _make_temperature_rejecting_llm(reply: str = "1.0\nok") -> MagicMock:
+    completion = MagicMock()
+    completion.content = reply
+
+    async def complete(messages, **kwargs):
+        if "temperature" in kwargs:
+            raise UnsupportedParamsError(
+                "claude-opus-5-5 does not support temperature=0.0. "
+                "Only temperature=1 is supported."
+            )
+        return completion
+
+    mock = MagicMock()
+    mock.complete = AsyncMock(side_effect=complete)
+    return mock
+
+
+def test_llm_judge_omits_temperature_when_model_rejects_it():
+    llm = _make_temperature_rejecting_llm()
+    ev = ProseAssertionEvaluator("uses imperative mood", llm_adapter=llm)
+    score = ev.run("anything")
+    assert score.value == 1.0
+    assert score.metadata["judge_temperature"] is None
+    assert "temperature" not in llm.complete.call_args.kwargs
+
+
+def test_llm_judge_remembers_rejection_across_calls():
+    llm = _make_temperature_rejecting_llm()
+    ev = ProseAssertionEvaluator("uses imperative mood", llm_adapter=llm)
+    ev.run("a")
+    llm.complete.reset_mock()
+    ev.run("b")
+    assert llm.complete.call_count == 1
+    assert "temperature" not in llm.complete.call_args.kwargs
+
+
+@pytest.mark.asyncio
+async def test_llm_judge_async_omits_temperature_when_rejected():
+    from core.evaluators.prose_assertion import _LLMJudgePlanEvaluator
+
+    llm = _make_temperature_rejecting_llm('{"score": 1.0, "reason": "ok"}')
+    judge = _LLMJudgePlanEvaluator("uses imperative mood", llm)
+    score = await judge.evaluate("p", "r")
+    assert score.metadata["judge_temperature"] is None
+
+
+def test_llm_judge_unrelated_errors_propagate():
+    llm = MagicMock()
+    llm.complete = AsyncMock(side_effect=RuntimeError("boom"))
+    ev = ProseAssertionEvaluator("uses imperative mood", llm_adapter=llm)
+    with pytest.raises(RuntimeError, match="boom"):
+        ev.run("anything")
+
+
 def test_llm_judge_without_adapter_raises():
     ev = ProseAssertionEvaluator("uses imperative mood")  # no llm_adapter
     with pytest.raises(ValueError, match="llm_adapter"):

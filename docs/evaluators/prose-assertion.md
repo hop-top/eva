@@ -82,19 +82,23 @@ When `match_assertion()` returns `None`, the dispatcher synthesises an
 caches it. Subsequent runs hit the cache and instantiate
 `_LLMJudgePlanEvaluator`.
 
-### Pinned model + temperature
+### Judge model + temperature
 
-For **reproducible verdicts across runs of the same compile**, the
-judge is pinned:
+| Knob          | Value                                                   |
+|---------------|---------------------------------------------------------|
+| Model         | the configured judge: `EVA_JUDGE_MODEL`, else `judge.model` in `eva.yaml` |
+| Temperature   | `0.0` requested; omitted when the model rejects it      |
 
-| Knob          | Value                          | Why                                          |
-|---------------|--------------------------------|----------------------------------------------|
-| Model         | `claude-haiku-4-5-20250101`    | Small, fast, cheap; stable for ≥1y           |
-| Temperature   | `0.0`                          | Deterministic sampling                       |
+`JUDGE_MODEL` (`claude-haiku-4-5-20250101`) in
+`core/evaluators/prose_assertion.py` is only the name reported as
+`judge_model` when the adapter carries none; it does not select the judge.
 
-Both are constants in `core/evaluators/prose_assertion.py`. **Changing
-either requires a `RULESET_VERSION` bump** (existing cached plans
-would otherwise resolve to the old model).
+Models that accept only the default temperature (for example
+`claude-opus-5-5`) reject `temperature=0.0`. On that error the judge retries
+once without `temperature` and skips it on later calls. Report metadata
+`judge_temperature` is the value actually sent: `0.0`, or `null` when
+omitted. Verdicts from models without temperature control are not
+deterministic.
 
 ### Single-shot, single-judge
 
@@ -129,7 +133,7 @@ Bump the constant in `core/evaluators/prose_assertion.py` whenever:
 - A rule entry is added, removed, or its regex is edited.
 - A factory's `EvaluatorPlan` output shape changes (different
   evaluator name or different config keys).
-- The pinned judge model or temperature changes.
+- The `JUDGE_TEMPERATURE` constant changes.
 - The cache key derivation itself changes.
 
 The bump invalidates all on-disk cache entries by changing the hash
