@@ -291,6 +291,16 @@ class ConversationTestCase(BaseModel):
     supersedes: str | None = None
     metadata: dict = {}
 
+    @model_validator(mode="before")
+    @classmethod
+    def _no_tool_replies(cls, data):
+        if isinstance(data, dict) and "tool_replies" in data:
+            raise ValueError(
+                "tool_replies is not supported in conversation cases; "
+                "use a flat dataset case"
+            )
+        return data
+
     @model_validator(mode="after")
     def _tool_choice_needs_tools(self) -> "ConversationTestCase":
         if self.tool_choice is not None and not self.tools:
