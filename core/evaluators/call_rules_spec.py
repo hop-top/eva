@@ -75,11 +75,15 @@ def parse_rules(rules: Any) -> list[Check]:
     if "before" in rules:
         pairs = rules["before"]
         if not isinstance(pairs, list):
-            raise RulesError("before must be a list of [first, second] pairs")
+            raise RulesError("before must be a list of [first, ..., last] chains")
         for p in pairs:
-            if not (isinstance(p, list) and len(p) == 2
+            if not (isinstance(p, list) and len(p) >= 2
                     and all(isinstance(x, str) and x for x in p)):
-                raise RulesError(f"before entry {_short(p)} must be a pair of tool names")
+                raise RulesError(f"before entry {_short(p)} must be two or more tool names")
+            if p[-1] in p[:-1]:
+                raise RulesError(
+                    f"before entry {_short(p)}: the last tool may not appear earlier, "
+                    "its first call could never satisfy the rule")
             checks.append(_before(*p))
     if "max_calls" in rules:
         n = rules["max_calls"]
@@ -139,18 +143,23 @@ def _allowed(names: set[str]) -> Check:
     return Check("allowed", "selection", run)
 
 
-def _before(first: str, second: str) -> Check:
+def _before(*chain: str) -> Check:
+    """Every call to the last tool comes after the others, called in that order."""
+    *firsts, last = chain
+
     def run(ev: Events):
-        seen = False
+        done = 0  # how many of ``firsts`` have been matched so far
         bad = []
         for n, e in enumerate(ev, 1):
-            if e.tool_name == first:
-                seen = True
-            elif e.tool_name == second and not seen:
+            if e.tool_name == last and done < len(firsts):
                 bad.append(n)
+            if done < len(firsts) and e.tool_name == firsts[done]:
+                done += 1
         if bad:
-            return (f"{_call_list(ev, bad)} came before any call to {first!r}")
-    return Check(f"before:{first}>{second}", "order", run)
+            want = (f"any call to {firsts[0]!r}" if len(firsts) == 1
+                    else ", then ".join(repr(f) for f in firsts))
+            return f"{_call_list(ev, bad)} came before {want}"
+    return Check("before:" + ">".join(chain), "order", run)
 
 
 def _max_calls(limit: int) -> Check:

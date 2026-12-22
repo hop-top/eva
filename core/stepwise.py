@@ -22,9 +22,11 @@ Wire shapes for the assistant turn and the tool results:
 from __future__ import annotations
 
 import json
+from contextlib import nullcontext
 from typing import Any
 
 from core.chat_targets import ChatResult, ChatToolCall, TargetError, ToolStep
+from core.tool_hook import ToolHook
 from core.tool_replies import ReplyScript, ScriptedReply, ToolReplies
 
 
@@ -110,6 +112,35 @@ async def run_stepwise(
             f"(supported: {', '.join(sorted(_SHAPES))})"
         )
     script = ReplyScript(spec)
+    argv = provider.target.tool_hook
+    with ToolHook(argv) if argv else nullcontext() as hook:
+        return await _loop(
+            provider, shape, script, hook, prompt, tools, tool_choice, spec, client)
+
+
+async def _reply(
+    script: ReplyScript, hook: ToolHook | None, call: ChatToolCall
+) -> tuple[ScriptedReply, bool]:
+    """(reply, blocked). A blocked call does not advance the script."""
+    if hook is None:
+        return script.reply_for(call), False
+    refusal = await hook.before(call)
+    if refusal is not None:
+        return ScriptedReply(refusal, True), True
+    return await hook.after(call, script.reply_for(call)), False
+
+
+async def _loop(
+    provider: Any,
+    shape: Any,
+    script: ReplyScript,
+    hook: ToolHook | None,
+    prompt: str,
+    tools: list[dict] | None,
+    tool_choice: str | dict | None,
+    spec: ToolReplies,
+    client: Any,
+) -> ChatResult:
     messages: list[dict] = [{"role": "user", "content": prompt}]
     steps: list[ToolStep] = []
     usage: dict[str, int] = {}
@@ -128,10 +159,10 @@ async def run_stepwise(
             break
         turn_steps = []
         for call in last.tool_calls:
-            r: ScriptedReply = script.reply_for(call)
+            r, blocked = await _reply(script, hook, call)
             turn_steps.append(ToolStep(
                 call=call, turn_index=turn, step_index=len(steps) + len(turn_steps),
-                reply=r.text, is_error=r.is_error,
+                reply=r.text, is_error=r.is_error, blocked=blocked,
             ))
         steps += turn_steps
         ids = [_call_id(s.call, turn, i) for i, s in enumerate(turn_steps)]

@@ -26,10 +26,10 @@ import os
 import re
 import time
 from dataclasses import dataclass, field
-from typing import Any, ClassVar
+from typing import Annotated, Any, ClassVar
 
 import httpx
-from pydantic import BaseModel, ConfigDict
+from pydantic import BaseModel, ConfigDict, Field
 
 
 class TargetError(RuntimeError):
@@ -52,6 +52,9 @@ class ChatTarget(BaseModel):
     top_p: float | None = None
     timeout_s: float = 120.0
     system: str | None = None  # optional system prompt (eva addition)
+    # Hook handler run around each call of a stepwise run (core/tool_hook.py).
+    tool_hook: list[Annotated[str, Field(min_length=1)]] | None = Field(
+        default=None, min_length=1)
     # Stable identity for stored per-case results; default provider:model.
     id: str | None = None
 
@@ -93,6 +96,7 @@ class ToolStep:
     step_index: int  # 0-based position of the call in the whole log
     reply: str  # reply text sent back to the model
     is_error: bool = False
+    blocked: bool = False  # refused by the target's tool hook: never happened
 
 
 def parse_tool_arguments(raw: Any) -> tuple[dict[str, Any], str | None]:
@@ -526,6 +530,10 @@ def build_provider(target: ChatTarget) -> ChatProvider:
             f"unknown chat provider {target.provider!r}; "
             f"known: {', '.join(sorted(CHAT_PROVIDERS))}"
         )
+    if target.tool_hook:
+        from core.tool_hook import require_allowed
+
+        require_allowed()
     return cls(target)
 
 

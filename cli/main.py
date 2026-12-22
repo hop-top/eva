@@ -442,7 +442,11 @@ def run(
         console.print(f"[red]Error:[/red] {escape(str(e))}")
         raise typer.Exit(2)
 
-    call_agent = _build_call_agent(ds, timeout_s=timeout_s)
+    try:
+        call_agent = _build_call_agent(ds, timeout_s=timeout_s)
+    except ValueError as e:
+        console.print(f"[red]Error:[/red] {escape(str(e))}")
+        raise typer.Exit(2)
 
     if storage is None:
         storage = SqliteStorage()

@@ -34,6 +34,8 @@ class ToolCallEvent:
     # JSON object; ``args`` is {} then. None otherwise.
     raw_args: str | None = None
     turn_index: int | None = None
+    # Refused by a tool hook before it ran; ``error`` holds the message.
+    blocked: bool = False
     started_at: datetime = field(
         default_factory=lambda: datetime.now(tz=timezone.utc)
     )
