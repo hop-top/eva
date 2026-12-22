@@ -13,7 +13,8 @@ from typing import Any, Callable
 from core.events import ToolCallEvent
 from core.evaluators.tool_call_match import ToolCallMatchEvaluator
 
-KEYS = ("required", "forbidden", "allowed", "before", "max_calls", "last", "args", "counts")
+KEYS = ("required", "forbidden", "allowed", "before", "max_calls", "last", "args", "counts",
+        "any_of")
 ARG_KEYS = {"tool", "arg", "contains", "one_of", "not_contains"}
 COUNT_KEYS = {"tool", "min", "max"}
 
@@ -29,6 +30,7 @@ class Check:
     id: str
     facet: str
     run: Callable[[Events], "str | None | tuple[str | None, str]"]
+    group_facet: str | None = None  # facet inside an any_of group, when not ``facet``
 
 
 def _short(v: Any, limit: int = 60) -> str:
@@ -92,6 +94,11 @@ def parse_rules(rules: Any) -> list[Check]:
         checks.append(_args(i, entry))
     for i, entry in enumerate(_entries(rules, "counts"), 1):
         checks.append(_counts(i, entry))
+    if "any_of" in rules:
+        groups = rules["any_of"]
+        if not isinstance(groups, list) or not groups:
+            raise RulesError("any_of must be a list of groups")
+        checks += [_any_of(i, g) for i, g in enumerate(groups, 1)]
     if not checks:
         raise RulesError("call_rules has no checks (add required, forbidden, allowed, ...)")
     return checks
@@ -186,7 +193,8 @@ def _counts(i: int, entry: dict) -> Check:
             return "completeness", f"{tool!r} called {n} time(s), at least {lo} required"
         if hi is not None and n > hi:
             return "efficiency", f"{tool!r} called {n} time(s), at most {hi} allowed"
-    return Check(f"counts:{tool}", "completeness", run)
+    return Check(f"counts:{tool}", "completeness", run,
+                 group_facet="efficiency" if lo is None else None)
 
 
 # -- args ----------------------------------------------------------------------
@@ -243,3 +251,31 @@ def _args(i: int, entry: dict) -> Check:
                         f"{', '.join(repr(s) for s in hit)}")
         return "; ".join(problems) or None
     return Check(f"args:{tool}.{arg}", "data_flow", run)
+
+
+# -- any_of --------------------------------------------------------------------
+
+def _any_of(i: int, group: Any) -> Check:
+    if not isinstance(group, list) or len(group) < 2:
+        raise RulesError(f"any_of group {i} must be a list of two or more rule mappings")
+    alternatives: list[list[Check]] = []
+    for j, rules in enumerate(group, 1):
+        try:
+            if isinstance(rules, dict) and "any_of" in rules:
+                raise RulesError("any_of cannot be nested")
+            alternatives.append(parse_rules(rules))
+        except RulesError as e:
+            raise RulesError(f"any_of group {i}, alternative {j}: {e}") from None
+
+    def run(ev: Events):
+        failed = []
+        for j, checks in enumerate(alternatives, 1):
+            outs = [c.run(ev) for c in checks]
+            details = [o[1] if isinstance(o, tuple) else o for o in outs if o is not None]
+            if not details:
+                return None
+            failed.append(f"({j}) {', '.join(details)}")
+        return f"no alternative of any_of group {i} holds: {' '.join(failed)}"
+
+    shared = {c.group_facet or c.facet for checks in alternatives for c in checks}
+    return Check(f"any_of:{i}", shared.pop() if len(shared) == 1 else "completeness", run)
