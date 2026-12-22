@@ -710,7 +710,7 @@ metadata:
 | `required` | each name: called at least once. |
 | `forbidden` | each name: never called. |
 | `allowed` | the whole set is one check: any call to a tool outside it is a violation. `required: []` with `allowed: []` means the right behaviour is to call nothing. |
-| `before` | each `[first, second]` pair: every call to `second` comes after at least one call to `first` (never calling `second` satisfies it). |
+| `before` | each `[first, second]` pair: every call to `second` comes after at least one call to `first` (never calling `second` satisfies it). A longer chain `[a, b, c]` needs a call to `a`, then a later call to `b`, before every call to `c`: `[wait_for_reply, run_check, deploy]` means the check was run again after the reply. The last tool may not appear earlier in its chain. |
 | `max_calls` | the log has at most this many calls. |
 | `last` | the final call is to this tool (an empty log violates it). |
 | `args` | `contains`: every string occurs (case-insensitive substring) in that string argument of one and the same call to the tool; `one_of`: at least one call passes one of the values, compared as `tool_call_match` compares (case-sensitive, type-aware); `not_contains`: no call to the tool has any of the substrings (never calling the tool satisfies it). An entry needs at least one of the three; with several, all must hold. |
@@ -754,7 +754,7 @@ tools of all alternatives.
 
 ### Malformed rules
 
-An unknown key, a `before` entry that is not a pair of tool names, a name
+An unknown key, a `before` entry with fewer than two tool names, a name
 that is not a string, an `args` entry with none of `contains`, `one_of`,
 `not_contains`, a `counts` entry with neither `min` nor `max` (or a bad
 bound), an `any_of` group with fewer than two alternatives or a malformed

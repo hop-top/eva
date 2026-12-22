@@ -266,6 +266,8 @@ tests:
   (`stop_reason`) and passed to evaluators as `stop_reason`. Token usage
   and latency are summed over the steps and stored as one usage row.
 - A target error at any step is the case's target error.
+- With [`tool_hook`](#tool-hook) on the target, a hook handler sees each call
+  first and may refuse it.
 - Configuration errors at load: `tool_replies` without `tools`; unknown
   keys; a rule (`tool`, or a name in `after`) not in `tools`; `nth` or
   `max_steps` below 1; a reply with both or neither of `content` and
@@ -274,6 +276,54 @@ tests:
 Grade the log with [`call_rules`](evaluators-reference.md#call_rules) (rules,
 many orders valid) or `tool_call_match` (one exact list). Sample:
 [`examples/stepwise-call-rules.yaml`](examples/stepwise-call-rules.yaml).
+
+### Tool hook
+
+An agent rarely calls a model bare: its harness runs hooks around the tool
+calls and can refuse one. `tool_hook` on a chat target runs such a handler
+around every call of a stepwise run, so the same cases can be run without and
+with it.
+
+```yaml
+target:
+  provider: openai
+  model: my-model
+  system: You are a careful assistant.   # optional system prompt
+  tool_hook: [python3, /srv/hooks/check-gate.py, /srv/hooks/check-gate.json]   # absolute paths
+```
+
+The handler is a process. It gets one JSON envelope on stdin and answers with
+its exit code and, optionally, one JSON object on stdout:
+
+| Event | When | Handler may |
+|---|---|---|
+| `PreToolUse` | before the call gets its scripted reply | exit `0`, or `1` with `{"action": "warn"}`: let it through; exit `2` with `{"action": "block", "message": "..."}`: refuse |
+| `PostToolUse`, `PostToolUseFailure` | after the reply (a scripted `error` is a failure) | nothing to decide |
+
+At any event the handler may return `{"context": "..."}` with exit `0` or `1`;
+it is added to the text the model receives for that call.
+
+- Envelope: `event`, `session` (`id`, `cwd`), `payload` (`tool_name`,
+  `tool_input`, then `tool_response.content` or `error`). When the model's
+  arguments are not a JSON object, `tool_input` is empty and
+  `tool_input_raw` holds the text. `session.id` is
+  unique per case run; `session.cwd` is an empty temporary folder, the
+  handler's working directory, removed at the end. Use an absolute path for
+  the handler and its files.
+- A refused call never happened: the model gets `Blocked by hook: <message>`
+  as a failed tool call, the reply script does not advance, and no evaluator
+  counts the call (plugins find refused calls in `blocked_tool_events`). It
+  stays in the stored tool-call log as an error.
+- Anything else is the case's target error, never a score: another exit
+  code, a decision that does not match the exit code (a crash exits `1`, a
+  missing script `2`, both without one), exit `2` after the call, a rewrite (exit `3`), invalid
+  JSON, no answer within 10 seconds.
+- A case with `tools` but no `tool_replies`, and any conversation case, is
+  refused at load: the hook would never run on it.
+- **Trust**: this runs a command named in a dataset file, so eva refuses the
+  target unless the operator sets `EVA_ALLOW_TOOL_HOOKS=1`.
+- The target id used for stored results does not include `system` or
+  `tool_hook`: give each variant its own dataset `name` or target `id`.
 
 ### Expected tool calls
 
