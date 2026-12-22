@@ -89,6 +89,27 @@ async def test_before_catches_a_later_repeat_without_an_earlier_first():
 
 
 @pytest.mark.asyncio
+async def test_before_chain_needs_the_earlier_tools_in_that_order():
+    rules = {"before": [["wait", "check", "act"]]}
+    assert (await score(rules, "check", "wait", "check", "act", "report")).value == 1.0
+    assert (await score(rules, "wait", "note", "check", "act", "act")).value == 1.0
+    assert (await score(rules, "wait", "check")).value == 1.0  # last tool never called
+    bad = await score(rules, "check", "wait", "act")
+    assert bad.value == 0.0
+    assert "call 3 (act) came before 'wait', then 'check'" in bad.reason
+    assert checks(bad) == {"before:wait>check>act": False}
+    early = await score(rules, "act", "wait", "check", "act")
+    assert early.value == 0.0 and "call 1 (act)" in early.reason and "call 4" not in early.reason
+
+
+@pytest.mark.asyncio
+async def test_before_chain_may_repeat_an_earlier_tool():
+    rules = {"before": [["check", "fix", "check", "ship"]]}
+    assert (await score(rules, "check", "fix", "check", "ship")).value == 1.0
+    assert (await score(rules, "check", "fix", "ship")).value == 0.0
+
+
+@pytest.mark.asyncio
 async def test_last_call_must_be_the_named_tool():
     assert (await score({"last": "commit"}, "a", "commit")).value == 1.0
     bad = await score({"last": "commit"}, "commit", "a")
@@ -242,8 +263,9 @@ async def test_single_step_and_multi_step_logs_are_the_same_shape():
     ({"forbidden": [""]}, "forbidden"),
     ({"allowed": None}, "allowed"),
     ({"before": [["a"]]}, "before"),
-    ({"before": [["a", "b", "c"]]}, "before"),
     ({"before": [["a", 2]]}, "before"),
+    ({"before": [["a", "a"]]}, "last tool"),  # its first call could never satisfy the rule
+    ({"before": [["check", "fix", "check"]]}, "last tool"),
     ({"before": ["ab"]}, "before"),
     ({"max_calls": -1}, "max_calls"),
     ({"max_calls": True}, "max_calls"),

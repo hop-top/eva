@@ -158,6 +158,21 @@ class _BaseDataset(BaseModel):
         return self
 
     @model_validator(mode="after")
+    def _tool_hook_needs_stepwise_cases(self):
+        if self.chat is not None and self.chat.tool_hook:
+            for t in self.scored_tests():
+                if hasattr(t, "turns"):
+                    raise ValueError(
+                        f"case {t.id!r}: target.tool_hook does not run on conversation cases"
+                    )
+                if t.tools and t.tool_replies is None:
+                    raise ValueError(
+                        f"case {t.id!r}: target.tool_hook runs around the calls of a "
+                        "stepwise case; add tool_replies"
+                    )
+        return self
+
+    @model_validator(mode="after")
     def _tool_replies_need_chat_target(self):
         if self.chat is None:
             for t in self.tests:

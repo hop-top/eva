@@ -10,7 +10,7 @@ sequence. Reads the same log as ``tool_call_match`` (``tool_events``) and
         required: [read_guide, run_tests, commit]   # each called at least once
         forbidden: [force_push]                     # never called
         allowed: [read_guide, run_tests, commit]    # any other call is a violation
-        before: [[read_guide, run_tests]]           # every run_tests after a read_guide
+        before: [[read_guide, run_tests]]           # every run_tests after a read_guide; longer = in that order
         max_calls: 8                                # budget on the total
         last: commit                                # the final call
         args:

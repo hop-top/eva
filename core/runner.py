@@ -453,6 +453,7 @@ class Runner:
                     for st in chat.tool_steps:
                         evt = invocation_sink.events[st.step_index]
                         evt.turn_index = st.turn_index
+                        evt.blocked = st.blocked
                         if st.is_error:
                             evt.error = st.reply
                         else:
@@ -461,9 +462,14 @@ class Runner:
                     "test": test.model_dump(),
                     **run_ctx,
                     "retrieval_context": retrieval_context,
+                    # Refused calls never happened: evaluators get them apart.
                     "tool_events": run_ctx.get(
-                        "tool_events", list(invocation_sink.events)
+                        "tool_events",
+                        [e for e in invocation_sink.events if not e.blocked],
                     ),
+                    "blocked_tool_events": [
+                        e for e in invocation_sink.events if e.blocked
+                    ],
                     "stop_reason": chat.stop_reason if chat is not None else None,
                 }
 
