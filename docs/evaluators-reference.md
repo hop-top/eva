@@ -700,6 +700,9 @@ metadata:
       - {tool: run_check, min: 2}               # at least twice
       - {tool: send_message, max: 3}            # at most three times
       - {tool: wait_for_message, min: 1, max: 4}
+    any_of:                                     # optional: either/or
+      - - {required: [apply_fix]}
+        - {required: [ask_user], forbidden: [apply_fix]}
 ```
 
 | Rule | Check (one per entry) |
@@ -712,6 +715,7 @@ metadata:
 | `last` | the final call is to this tool (an empty log violates it). |
 | `args` | `contains`: every string occurs (case-insensitive substring) in that string argument of one and the same call to the tool; `one_of`: at least one call passes one of the values, compared as `tool_call_match` compares (case-sensitive, type-aware); `not_contains`: no call to the tool has any of the substrings (never calling the tool satisfies it). An entry needs at least one of the three; with several, all must hold. |
 | `counts` | `min` and/or `max` (integers >= 0, `min` <= `max`) on the number of calls to `tool` over the whole log. |
+| `any_of` | each group, a list of two or more alternatives: at least one alternative holds in full. An alternative is a mapping of the rules above (all of them must hold); groups cannot be nested. |
 
 Rules may name tools the case does not offer (a forbidden tool deliberately
 left out of `tools`).
@@ -740,13 +744,21 @@ has checks as `{satisfied, total}`:
 
 A `counts` entry with both bounds is reported under the facet of the bound
 that failed; when it passes, under `completeness`.
+An `any_of` group is reported under the facet its rules share, or under
+`completeness` when they differ (a `counts` entry with only `max` is
+`efficiency` here, any other `completeness`); its `detail` says why each
+alternative failed.
+
+Rules outside `any_of` still apply to every call: with `allowed`, list the
+tools of all alternatives.
 
 ### Malformed rules
 
 An unknown key, a `before` entry that is not a pair of tool names, a name
 that is not a string, an `args` entry with none of `contains`, `one_of`,
 `not_contains`, a `counts` entry with neither `min` nor `max` (or a bad
-bound) or rules with no checks score `0.0` with a reason starting
+bound), an `any_of` group with fewer than two alternatives or a malformed
+one, or rules with no checks score `0.0` with a reason starting
 `call_rules: error:`. They are never skipped.
 
 ### Applicability
