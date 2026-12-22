@@ -17,6 +17,8 @@ sequence. Reads the same log as ``tool_call_match`` (``tool_events``) and
           - {tool: commit, arg: message, contains: [fix]}   # also one_of, not_contains
         counts:
           - {tool: run_check, min: 2}               # min and/or max calls to a tool
+        any_of:                                     # each group: one alternative holds in full
+          - [{last: commit}, {max_calls: 3}]
 
 Each entry is one check; score = satisfied / total. The evaluator's
 ``threshold`` (default 1.0 = every check) is the passing score, as for
